@@ -1,0 +1,19 @@
+# SQL Server data and backup files
+*.mdf
+*.ndf
+*.ldf
+*.bak
+*.trn
+*.dif
+
+# Local exports and diagnostics
+*.csv
+*.log
+*.xel
+*.trc
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
