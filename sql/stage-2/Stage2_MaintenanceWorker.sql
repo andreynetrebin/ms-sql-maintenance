@@ -56,6 +56,7 @@ BEGIN
         @ExecutionStatus TINYINT,
         @WorkersCount INT,
         @MaxConcurrentRebuild INT,
+        @WindowStartAt DATETIME2(0),
         @StopStartingAt DATETIME2(0),
         @Now DATETIME2(0),
         @RemainingSeconds INT,
@@ -108,6 +109,7 @@ BEGIN
         @ExecutionStatus = Status,
         @WorkersCount = WorkersCount,
         @MaxConcurrentRebuild = MaxConcurrentRebuild,
+        @WindowStartAt = WindowStartAt,
         @StopStartingAt = StopStartingAt
     FROM dbo.MaintenanceExecution
     WHERE SessionID = @SessionID;
@@ -159,12 +161,21 @@ BEGIN
 
             SELECT
                 @ExecutionStatus = Status,
+                @WindowStartAt = WindowStartAt,
                 @StopStartingAt = StopStartingAt,
                 @MaxConcurrentRebuild = MaxConcurrentRebuild
             FROM dbo.MaintenanceExecution WITH (UPDLOCK, HOLDLOCK)
             WHERE SessionID = @SessionID;
 
             SET @Now = SYSDATETIME();
+
+            /* Worker может быть запущен заранее: ждём фактического начала окна. */
+            IF @Now < @WindowStartAt AND @ExecutionStatus <> 4
+            BEGIN
+                COMMIT TRANSACTION;
+                WAITFOR DELAY '00:00:02';
+                CONTINUE;
+            END;
 
             /* Окно закрыто: больше не выдаём задания, текущие продолжаются. */
             IF @Now >= @StopStartingAt OR @ExecutionStatus = 4
