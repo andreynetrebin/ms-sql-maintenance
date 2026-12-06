@@ -24,6 +24,25 @@ GO
 USE [ForReglament_UT];
 GO
 
+/* Список таблиц со специальным правилом REBUILD.
+   Состав списка хранится в ForReglament_UT и не зашит в алгоритм. */
+IF OBJECT_ID(N'dbo.TableListForForceRebuild', N'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.TableListForForceRebuild
+    (
+        SchemaName SYSNAME NOT NULL,
+        TableName SYSNAME NOT NULL,
+        IsActive BIT NOT NULL
+            CONSTRAINT DF_TableListForForceRebuild_IsActive DEFAULT (1),
+        Description NVARCHAR(500) NULL,
+        CreatedAt DATETIME2(0) NOT NULL
+            CONSTRAINT DF_TableListForForceRebuild_CreatedAt DEFAULT (SYSDATETIME()),
+        CONSTRAINT PK_TableListForForceRebuild
+            PRIMARY KEY CLUSTERED (SchemaName, TableName)
+    );
+END;
+GO
+
 IF OBJECT_ID(N'dbo.MaintenanceSession', N'U') IS NULL
 BEGIN
     CREATE TABLE dbo.MaintenanceSession
@@ -344,15 +363,11 @@ BEGIN TRY
         i.is_hypothetical,
         CASE
             WHEN i.is_disabled = 1 OR i.is_hypothetical = 1 THEN 'SKIP'
-            /* Для заданных таблиц порог REBUILD строго > 15%;
+            /* Для таблиц из конфигурационного списка порог REBUILD строго > 15%;
                ограничение минимального размера 1000 страниц не применяется. */
-            WHEN t.name IN
-                (N'_InfoRg45052', N'_InfoRg41838', N'_InfoRg44984',
-                 N'_InfoRg45789', N'_InfoRg46006', N'_InfoRg28712', N'_InfoRg20744')
-                 AND p.AvgFragmentation > 15.0 THEN 'REBUILD'
-            WHEN t.name IN
-                (N'_InfoRg45052', N'_InfoRg41838', N'_InfoRg44984',
-                 N'_InfoRg45789', N'_InfoRg46006', N'_InfoRg28712', N'_InfoRg20744')
+            WHEN fr.TableName IS NOT NULL AND p.AvgFragmentation > 15.0
+                THEN 'REBUILD'
+            WHEN fr.TableName IS NOT NULL
                 THEN 'SKIP'
             WHEN ISNULL(p.PageCount, 0) < @MinIndexPageCount THEN 'SKIP'
             WHEN p.AvgFragmentation >= @RebuildThreshold THEN 'REBUILD'
@@ -362,20 +377,12 @@ BEGIN TRY
         CASE
             WHEN i.is_disabled = 1 THEN N'Индекс отключён'
             WHEN i.is_hypothetical = 1 THEN N'Гипотетический индекс'
-            WHEN t.name IN
-                (N'_InfoRg45052', N'_InfoRg41838', N'_InfoRg44984',
-                 N'_InfoRg45789', N'_InfoRg46006', N'_InfoRg28712', N'_InfoRg20744')
-                 AND p.AvgFragmentation > 15.0
-                THEN N'Таблица в списке принудительного REBUILD: фрагментация строго выше 15%'
-            WHEN t.name IN
-                (N'_InfoRg45052', N'_InfoRg41838', N'_InfoRg44984',
-                 N'_InfoRg45789', N'_InfoRg46006', N'_InfoRg28712', N'_InfoRg20744')
-                 AND p.object_id IS NULL
-                THEN N'Таблица в списке принудительного REBUILD, но нет физической статистики'
-            WHEN t.name IN
-                (N'_InfoRg45052', N'_InfoRg41838', N'_InfoRg44984',
-                 N'_InfoRg45789', N'_InfoRg46006', N'_InfoRg28712', N'_InfoRg20744')
-                THEN N'Таблица в списке принудительного REBUILD: фрагментация не выше 15%'
+            WHEN fr.TableName IS NOT NULL AND p.AvgFragmentation > 15.0
+                THEN N'Таблица в конфигурационном списке принудительного REBUILD: фрагментация строго выше 15%'
+            WHEN fr.TableName IS NOT NULL AND p.object_id IS NULL
+                THEN N'Таблица в конфигурационном списке принудительного REBUILD, но нет физической статистики'
+            WHEN fr.TableName IS NOT NULL
+                THEN N'Таблица в конфигурационном списке принудительного REBUILD: фрагментация не выше 15%'
             WHEN ISNULL(p.PageCount, 0) < @MinIndexPageCount
                 THEN N'Размер меньше минимального порога 1000 страниц'
             WHEN p.AvgFragmentation >= @RebuildThreshold
@@ -392,6 +399,10 @@ BEGIN TRY
     LEFT JOIN #ObjectRows AS r ON r.object_id = i.object_id
     LEFT JOIN #IndexPhysical AS p
         ON p.object_id = i.object_id AND p.index_id = i.index_id
+    LEFT JOIN [ForReglament_UT].dbo.TableListForForceRebuild AS fr
+        ON fr.SchemaName = s.name
+       AND fr.TableName = t.name
+       AND fr.IsActive = 1
     WHERE i.index_id > 0
       AND i.type IN (1, 2)
       AND i.name IS NOT NULL;
