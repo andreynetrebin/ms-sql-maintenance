@@ -342,6 +342,28 @@ BEGIN
                 CONTINUE;
             END;
 
+            /*
+              Повторная проверка непосредственно перед командой:
+              время могло пройти между claim и фактическим запуском.
+            */
+            SET @Now = SYSDATETIME();
+            SET @RemainingSeconds = DATEDIFF(SECOND, @Now, @StopStartingAt);
+
+            IF @Now >= @StopStartingAt
+               OR @EstimatedDurationSeconds > @RemainingSeconds
+            BEGIN
+                UPDATE dbo.MaintenanceTaskQueue
+                SET
+                    Status = 4,
+                    CompletedAt = @Now,
+                    SkipReason = N'Повторная проверка перед запуском: задание не помещается до StopStartingAt'
+                WHERE TaskID = @TaskID
+                  AND SessionID = @SessionID
+                  AND Status = 1;
+
+                CONTINUE;
+            END;
+
             SET @StartedAt = SYSDATETIME();
 
             BEGIN TRY
