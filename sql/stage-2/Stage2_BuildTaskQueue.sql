@@ -68,7 +68,7 @@ DECLARE
     @RebuildRate DECIMAL(12,2),
     @ReorganizeRate DECIMAL(12,2),
     @StatsFullscanRate DECIMAL(12,2),
-    @StatsSampleRate DECIMAL(12,2);
+    @StatsSampleRate DECIMAL(12,2); -- оставлен в конфигурации для совместимости, в этой версии не используется
 
 SELECT
     @TargetDatabase = TargetDatabase,
@@ -136,8 +136,8 @@ IF @WorkersCount IS NULL
     THROW 51010, N'Не найдена строка ConfigID = 1 в MaintenanceExecutionConfig.', 1;
 
 IF @RebuildRate IS NULL OR @ReorganizeRate IS NULL
-   OR @StatsFullscanRate IS NULL OR @StatsSampleRate IS NULL
-    THROW 51011, N'Не заданы все четыре скорости MB/min в MaintenanceExecutionConfig. Очередь не сформирована.', 1;
+   OR @StatsFullscanRate IS NULL
+    THROW 51011, N'Не заданы скорости REBUILD, REORGANIZE и FULLSCAN в MaintenanceExecutionConfig. Очередь не сформирована.', 1;
 
 IF @WindowEndAt <= @Now
     SET @RemainingSeconds = 0;
@@ -239,9 +239,9 @@ WHERE SessionID = @SessionID
 
 /*
   Статистики:
-    - только ProposedAction = UPDATE;
+    - только ProposedAction = UPDATE и ScanMode = FULLSCAN;
+    - SAMPLE в этой конфигурации не обслуживается;
     - статистики индексов, которые обновит REBUILD, не дублируем;
-    - для SAMPLE учитываем SamplePercentToUse;
     - для FULLSCAN используем 100% объёма.
 */
 INSERT INTO #Candidates
@@ -266,23 +266,9 @@ SELECT
             ELSE ISNULL(ts.TableSizeMB, 0)
         END
         *
-        CASE
-            WHEN UPPER(ISNULL(sw.ScanMode, 'FULLSCAN')) = 'SAMPLE'
-                THEN
-                    CASE
-                        WHEN sw.SamplePercentToUse IS NULL THEN 100.0
-                        WHEN sw.SamplePercentToUse < 0 THEN 0.0
-                        WHEN sw.SamplePercentToUse > 100 THEN 100.0
-                        ELSE sw.SamplePercentToUse
-                    END
-            ELSE 100.0
-        END / 100.0
+        1.0
     ),
-    CASE
-        WHEN UPPER(ISNULL(sw.ScanMode, 'FULLSCAN')) = 'SAMPLE'
-            THEN @StatsSampleRate
-        ELSE @StatsFullscanRate
-    END
+    @StatsFullscanRate
 FROM dbo.StatsWorklist AS sw
 LEFT JOIN dbo.IndexWorklist AS iw
     ON iw.SessionID = sw.SessionID
@@ -292,6 +278,7 @@ LEFT JOIN #TableSizes AS ts
     ON ts.ObjectID = sw.ObjectID
 WHERE sw.SessionID = @SessionID
   AND sw.ProposedAction = 'UPDATE'
+  AND UPPER(ISNULL(sw.ScanMode, 'FULLSCAN')) = 'FULLSCAN'
   AND NOT
   (
       sw.IsIndexStatistics = 1
