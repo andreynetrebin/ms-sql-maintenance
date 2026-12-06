@@ -115,6 +115,9 @@ BEGIN
     IF @TargetDatabase IS NULL
         THROW 51103, N'Исполнение для указанного SessionID не найдено. Сначала сформируйте очередь.', 1;
 
+    IF @ExecutionStatus IN (2, 3)
+        THROW 51109, N'Исполнение уже завершено. Повторный запуск worker запрещён.', 1;
+
     IF @WorkerNo > @WorkersCount
         THROW 51104, N'Номер worker превышает WorkersCount в MaintenanceExecution.', 1;
 
