@@ -239,10 +239,11 @@ WHERE SessionID = @SessionID
 
 /*
   Статистики:
-    - только ProposedAction = UPDATE и ScanMode = FULLSCAN;
-    - SAMPLE в этой конфигурации не обслуживается;
+    - все задачи ProposedAction = UPDATE независимо от исходного ScanMode;
+    - все статистики обновляются с FULLSCAN;
+    - SamplePercentToUse и исходный SAMPLE/FULLSCAN не влияют на объём;
     - статистики индексов, которые обновит REBUILD, не дублируем;
-    - для FULLSCAN используем 100% объёма.
+    - для каждой задачи используем 100% соответствующего объёма.
 */
 INSERT INTO #Candidates
 (
@@ -278,7 +279,6 @@ LEFT JOIN #TableSizes AS ts
     ON ts.ObjectID = sw.ObjectID
 WHERE sw.SessionID = @SessionID
   AND sw.ProposedAction = 'UPDATE'
-  AND UPPER(ISNULL(sw.ScanMode, 'FULLSCAN')) = 'FULLSCAN'
   AND NOT
   (
       sw.IsIndexStatistics = 1
