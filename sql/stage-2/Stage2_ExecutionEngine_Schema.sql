@@ -35,9 +35,9 @@ BEGIN
         ConfigID TINYINT NOT NULL
             CONSTRAINT PK_MaintenanceExecutionConfig PRIMARY KEY,
         WorkersCount TINYINT NOT NULL
-            CONSTRAINT DF_MaintenanceExecutionConfig_WorkersCount DEFAULT (6),
+            CONSTRAINT DF_MaintenanceExecutionConfig_WorkersCount DEFAULT (8),
         MaxConcurrentRebuild TINYINT NOT NULL
-            CONSTRAINT DF_MaintenanceExecutionConfig_MaxConcurrentRebuild DEFAULT (2),
+            CONSTRAINT DF_MaintenanceExecutionConfig_MaxConcurrentRebuild DEFAULT (3),
         ReserveSeconds INT NOT NULL
             CONSTRAINT DF_MaintenanceExecutionConfig_ReserveSeconds DEFAULT (600),
         StartupOverheadSeconds INT NOT NULL
@@ -56,7 +56,7 @@ BEGIN
         CONSTRAINT CK_MaintenanceExecutionConfig_WorkersCount
             CHECK (WorkersCount BETWEEN 1 AND 10),
         CONSTRAINT CK_MaintenanceExecutionConfig_MaxConcurrentRebuild
-            CHECK (MaxConcurrentRebuild BETWEEN 1 AND 2),
+            CHECK (MaxConcurrentRebuild BETWEEN 1 AND 3),
         CONSTRAINT CK_MaintenanceExecutionConfig_ReserveSeconds
             CHECK (ReserveSeconds >= 0),
         CONSTRAINT CK_MaintenanceExecutionConfig_StartupOverheadSeconds
@@ -89,7 +89,7 @@ BEGIN
     )
     VALUES
     (
-        1, 6, 2, 600, 60,
+        1, 8, 3, 600, 60,
         NULL, NULL, NULL, NULL
     );
 END;
@@ -143,7 +143,7 @@ BEGIN
         CONSTRAINT CK_MaintenanceExecution_Workers
             CHECK (WorkersCount BETWEEN 1 AND 10),
         CONSTRAINT CK_MaintenanceExecution_RebuildLimit
-            CHECK (MaxConcurrentRebuild BETWEEN 1 AND 2),
+            CHECK (MaxConcurrentRebuild BETWEEN 1 AND 3),
         CONSTRAINT CK_MaintenanceExecution_Reserve
             CHECK (ReserveSeconds >= 0)
     );
