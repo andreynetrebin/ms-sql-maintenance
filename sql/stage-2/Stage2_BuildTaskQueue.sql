@@ -23,8 +23,8 @@
       1. Убедиться, что Stage 1 завершён успешно.
       2. Заполнить четыре скорости MB/min в MaintenanceExecutionConfig.
       3. Указать SessionID из MaintenanceSession.
-      4. Указать фактический момент начала окна в @WindowStartAt.
-         Например: '2026-12-06T21:40:00'.
+      4. Для тестового запуска окно задаётся автоматически:
+         начало = SYSDATETIME(), окончание = начало + 8 часов.
 
     Повторный запуск для одного SessionID запрещён: существующая очередь
     не очищается и не перезаписывается.
@@ -38,8 +38,8 @@ USE [ForReglament_UT];
 GO
 
 DECLARE
-    @SessionID UNIQUEIDENTIFIER = NULL, -- ОБЯЗАТЕЛЬНО: SessionID этапа 1
-    @WindowStartAt DATETIME2(0) = NULL; -- ОБЯЗАТЕЛЬНО: дата и время начала окна
+    @SessionID UNIQUEIDENTIFIER = '02838D66-1BBB-47AD-9838-F5FEA04F2BA3',
+    @WindowStartAt DATETIME2(0) = SYSDATETIME();
 
 /*===========================================================================
   1. ПРОВЕРКА ПАРАМЕТРОВ И ИСХОДНОЙ СЕССИИ
@@ -47,16 +47,10 @@ DECLARE
 IF @SessionID IS NULL
     THROW 51001, N'Укажите @SessionID из dbo.MaintenanceSession.', 1;
 
-IF @WindowStartAt IS NULL
-    THROW 51002, N'Укажите @WindowStartAt — фактическую дату и время начала окна.', 1;
-
 DECLARE
     @TargetDatabase SYSNAME,
     @Stage1Status TINYINT,
     @Stage1ErrorNumber INT,
-    @WindowStartTime TIME(0),
-    @WindowEndTime TIME(0),
-    @WindowDurationSeconds INT,
     @WindowEndAt DATETIME2(0),
     @StopStartingAt DATETIME2(0),
     @Now DATETIME2(0) = SYSDATETIME(),
@@ -74,8 +68,6 @@ SELECT
     @TargetDatabase = TargetDatabase,
     @Stage1Status = Status,
     @Stage1ErrorNumber = ErrorNumber,
-    @WindowStartTime = WindowStartTime,
-    @WindowEndTime = WindowEndTime
 FROM dbo.MaintenanceSession
 WHERE SessionID = @SessionID;
 
@@ -87,12 +79,6 @@ IF @Stage1Status <> 2 OR @Stage1ErrorNumber IS NOT NULL
 
 IF DB_ID(@TargetDatabase) IS NULL
     THROW 51005, N'Целевая база данных не существует или недоступна.', 1;
-
-IF @WindowStartTime IS NULL OR @WindowEndTime IS NULL
-    THROW 51006, N'В MaintenanceSession не заданы WindowStartTime и WindowEndTime.', 1;
-
-IF CONVERT(TIME(0), @WindowStartAt) <> @WindowStartTime
-    THROW 51007, N'Время @WindowStartAt не совпадает с WindowStartTime из MaintenanceSession.', 1;
 
 IF EXISTS
 (
@@ -110,15 +96,8 @@ IF EXISTS
 )
     THROW 51009, N'Для SessionID уже существуют задания в MaintenanceTaskQueue.', 1;
 
-/* Окно может переходить через полночь. */
-SET @WindowDurationSeconds =
-    CASE
-        WHEN @WindowEndTime > @WindowStartTime
-            THEN DATEDIFF(SECOND, @WindowStartTime, @WindowEndTime)
-        ELSE DATEDIFF(SECOND, @WindowStartTime, @WindowEndTime) + 86400
-    END;
-
-SET @WindowEndAt = DATEADD(SECOND, @WindowDurationSeconds, @WindowStartAt);
+/* Тестовое окно: от момента построения очереди ровно 8 часов. */
+SET @WindowEndAt = DATEADD(HOUR, 8, @WindowStartAt);
 
 SELECT
     @WorkersCount = WorkersCount,
