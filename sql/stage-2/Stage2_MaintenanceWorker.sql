@@ -88,8 +88,8 @@ BEGIN
             TaskType VARCHAR(20),
             SchemaName SYSNAME,
             TableName SYSNAME,
-            IndexName SYSNAME,
-            StatsName SYSNAME,
+            IndexName SYSNAME NULL,
+            StatsName SYSNAME NULL,
             EstimatedDurationSeconds INT
         );
 
@@ -120,6 +120,18 @@ BEGIN
 
     IF @ExecutionStatus IN (2, 3)
         THROW 51109, N'Исполнение уже завершено. Повторный запуск worker запрещён.', 1;
+
+    IF @WorkersCount IS NULL OR @WorkersCount < 1
+        THROW 51110, N'Некорректное WorkersCount в MaintenanceExecution.', 1;
+
+    IF @MaxConcurrentRebuild IS NULL OR @MaxConcurrentRebuild < 1
+        THROW 51111, N'Некорректное MaxConcurrentRebuild в MaintenanceExecution.', 1;
+
+    IF @WindowStartAt IS NULL OR @StopStartingAt IS NULL
+        THROW 51112, N'Не заданы границы окна обслуживания в MaintenanceExecution.', 1;
+
+    IF @StopStartingAt <= @WindowStartAt
+        THROW 51113, N'StopStartingAt должен быть позже WindowStartAt.', 1;
 
     IF @WorkerNo > @WorkersCount
         THROW 51104, N'Номер worker превышает WorkersCount в MaintenanceExecution.', 1;
@@ -368,8 +380,14 @@ BEGIN
             SET @StartedAt = SYSDATETIME();
 
             BEGIN TRY
+                IF @SchemaName IS NULL OR @TableName IS NULL
+                    THROW 51114, N'В задании не заполнены SchemaName или TableName.', 1;
+
                 IF @TaskType = 'REBUILD'
                 BEGIN
+                    IF @IndexName IS NULL
+                        THROW 51115, N'Для задания REBUILD не заполнен IndexName.', 1;
+
                     SET @Sql =
                         N'ALTER INDEX ' + QUOTENAME(@IndexName)
                         + N' ON ' + QUOTENAME(@TargetDatabase) + N'.'
@@ -378,6 +396,9 @@ BEGIN
                 END
                 ELSE IF @TaskType = 'REORGANIZE'
                 BEGIN
+                    IF @IndexName IS NULL
+                        THROW 51116, N'Для задания REORGANIZE не заполнен IndexName.', 1;
+
                     SET @Sql =
                         N'ALTER INDEX ' + QUOTENAME(@IndexName)
                         + N' ON ' + QUOTENAME(@TargetDatabase) + N'.'
@@ -386,6 +407,9 @@ BEGIN
                 END
                 ELSE IF @TaskType = 'UPDATE_STATS'
                 BEGIN
+                    IF @StatsName IS NULL
+                        THROW 51117, N'Для задания UPDATE_STATS не заполнен StatsName.', 1;
+
                     SET @Sql =
                         N'UPDATE STATISTICS '
                         + QUOTENAME(@TargetDatabase) + N'.'
