@@ -80,8 +80,9 @@ BEGIN
         @WorkerLockResource NVARCHAR(255),
         @ErrorNumber INT,
         @ErrorMessage NVARCHAR(4000),
-        @HasClaim BIT,
-        @Claimed TABLE
+        @HasClaim BIT;
+
+    DECLARE @Claimed TABLE
         (
             TaskID BIGINT,
             TaskType VARCHAR(20),
