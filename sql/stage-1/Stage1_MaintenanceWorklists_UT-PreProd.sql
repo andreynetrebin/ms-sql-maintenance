@@ -370,7 +370,8 @@ BEGIN TRY
         ON p.object_id = i.object_id AND p.index_id = i.index_id
     WHERE i.index_id > 0
       AND i.type IN (1, 2)
-      AND i.name IS NOT NULL;
+      AND i.name IS NOT NULL
+      AND t.name NOT IN (N'_AccumRg22821', N'_InfoRg47009');
 
     SET @Stage = N'Заполнение StatsWorklist';
     ;WITH StatsData AS
@@ -418,6 +419,7 @@ BEGIN TRY
            AND ix.index_id > 0
         LEFT JOIN #ObjectRows AS orows ON orows.object_id = st.object_id
         OUTER APPLY sys.dm_db_stats_properties(st.object_id, st.stats_id) AS sp
+        WHERE tb.name NOT IN (N'_AccumRg22821', N'_InfoRg47009')
     )
     INSERT INTO [ForReglament_UT].dbo.StatsWorklist
     (
