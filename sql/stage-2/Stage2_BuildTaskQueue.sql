@@ -67,7 +67,7 @@ DECLARE
 SELECT
     @TargetDatabase = TargetDatabase,
     @Stage1Status = Status,
-    @Stage1ErrorNumber = ErrorNumber,
+    @Stage1ErrorNumber = ErrorNumber
 FROM dbo.MaintenanceSession
 WHERE SessionID = @SessionID;
 
