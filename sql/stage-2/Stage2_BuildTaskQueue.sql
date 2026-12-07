@@ -38,7 +38,7 @@ USE [ForReglament_UT];
 GO
 
 DECLARE
-    @SessionID UNIQUEIDENTIFIER = '02838D66-1BBB-47AD-9838-F5FEA04F2BA3',
+    @SessionID UNIQUEIDENTIFIER = 'D279E598-D44F-4394-B739-68D3C2909F5E',
     @WindowStartAt DATETIME2(0) = SYSDATETIME();
 
 /*===========================================================================
