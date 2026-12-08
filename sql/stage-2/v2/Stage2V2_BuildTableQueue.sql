@@ -289,7 +289,7 @@ BEGIN TRY
                       + @StartupOverheadSeconds > 2147483647 THEN 2147483647
                  ELSE CEILING(c.EstimatedWorkMB * 60.0 / c.RateMBPerMinute)
                       + @StartupOverheadSeconds END),
-        tq.MaxDOP,
+        CASE WHEN c.TaskType = 'REORGANIZE' THEN 1 ELSE tq.MaxDOP END,
         CASE WHEN tq.Status = 4 THEN tq.SkipReason
              WHEN c.EstimatedWorkMB <= 0 THEN N'Не удалось определить положительный объём данных'
              ELSE NULL END
