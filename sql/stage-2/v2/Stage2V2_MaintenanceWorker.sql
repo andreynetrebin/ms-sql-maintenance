@@ -116,6 +116,33 @@ BEGIN
 
     PRINT N'Stage 2 V2 worker started: ' + @WorkerID;
 
+    /* Never silently resume a table after a lost connection. A task may have
+       completed in SQL Server while its completion status was not persisted.
+       Resolve such ownership explicitly with Stage2V2_RecoverWorker.sql. */
+    IF EXISTS
+    (
+        SELECT 1
+        FROM dbo.MaintenanceTableQueue
+        WHERE SessionID = @SessionID
+          AND Status = 1
+          AND WorkerID = @WorkerID
+    )
+    OR EXISTS
+    (
+        SELECT 1
+        FROM dbo.MaintenanceTableTaskQueue
+        WHERE SessionID = @SessionID
+          AND Status = 1
+          AND WorkerID = @WorkerID
+    )
+    BEGIN
+        EXEC sys.sp_releaseapplock
+            @Resource = @WorkerLockResource,
+            @LockOwner = 'Session',
+            @DbPrincipal = 'public';
+        THROW 51315, N'Обнаружена незавершённая работа этого worker. Сначала выполните ручное восстановление через Stage2V2_RecoverWorker.sql.', 1;
+    END;
+
     BEGIN TRY
         WHILE 1 = 1
         BEGIN
