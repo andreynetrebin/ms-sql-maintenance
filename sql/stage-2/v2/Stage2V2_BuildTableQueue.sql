@@ -243,13 +243,13 @@ BEGIN TRY
     (
         SessionID, TargetDatabase, Status,
         WindowStartAt, WindowEndAt, StopStartingAt,
-        WorkersCount, MaxConcurrentRebuild, ReserveSeconds
+        WorkersCount, MaxConcurrentRebuild, ReserveSeconds, MaxParallelDopBudget
     )
     VALUES
     (
         @SessionID, @TargetDatabase, 0,
         @WindowStartAt, @WindowEndAt, @StopStartingAt,
-        @WorkersCount, @MaxConcurrentRebuild, @ReserveSeconds
+        @WorkersCount, @MaxConcurrentRebuild, @ReserveSeconds, @DopBudget
     );
 
     INSERT INTO dbo.MaintenanceTableQueue
