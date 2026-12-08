@@ -161,18 +161,19 @@ BEGIN
                 /* This worker has no command running now. Release its table
                    after marking any remaining operations skipped. Other workers'
                    currently running commands keep their table ownership. */
-                UPDATE dbo.MaintenanceTableQueue
+                UPDATE mtq
                 SET Status = 4,
                     CompletedAt = @Now,
                     SkipReason = N'Оставшиеся операции таблицы не запускаются после StopStartingAt'
-                WHERE SessionID = @SessionID
-                  AND Status = 1
-                  AND WorkerID = @WorkerID
+                FROM dbo.MaintenanceTableQueue AS mtq
+                WHERE mtq.SessionID = @SessionID
+                  AND mtq.Status = 1
+                  AND mtq.WorkerID = @WorkerID
                   AND NOT EXISTS
                   (
                       SELECT 1
                       FROM dbo.MaintenanceTableTaskQueue AS active_task
-                      WHERE active_task.TableQueueID = MaintenanceTableQueue.TableQueueID
+                      WHERE active_task.TableQueueID = mtq.TableQueueID
                         AND active_task.Status = 1
                   );
 
