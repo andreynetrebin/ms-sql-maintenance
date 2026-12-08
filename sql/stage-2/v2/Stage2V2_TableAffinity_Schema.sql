@@ -25,7 +25,7 @@ IF COL_LENGTH(N'dbo.MaintenanceExecutionConfig', N'MaxDop1MaxMB') IS NULL
         MaxDop8Value TINYINT NOT NULL
             CONSTRAINT DF_MEC_MaxDop8Value DEFAULT (8),
         MaxParallelDopBudget INT NOT NULL
-            CONSTRAINT DF_MEC_MaxParallelDopBudget DEFAULT (16);
+            CONSTRAINT DF_MEC_MaxParallelDopBudget DEFAULT (8);
 GO
 
 IF NOT EXISTS
@@ -50,7 +50,7 @@ GO
 IF COL_LENGTH(N'dbo.MaintenanceExecution', N'MaxParallelDopBudget') IS NULL
     ALTER TABLE dbo.MaintenanceExecution
     ADD MaxParallelDopBudget INT NOT NULL
-        CONSTRAINT DF_ME_MaxParallelDopBudget DEFAULT (16);
+        CONSTRAINT DF_ME_MaxParallelDopBudget DEFAULT (8);
 GO
 
 /* One row per table and maintenance session. */
