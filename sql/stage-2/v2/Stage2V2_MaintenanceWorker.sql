@@ -441,6 +441,36 @@ BEGIN
                 CONTINUE;
             END;
 
+            /* Recheck after the parallelism lock wait and immediately before execution. */
+            SET @Now = SYSDATETIME();
+            SET @RemainingSeconds = DATEDIFF(SECOND, @Now, @StopStartingAt);
+
+            IF @Now >= @StopStartingAt
+               OR @EstimatedDurationSeconds > @RemainingSeconds
+            BEGIN
+                UPDATE dbo.MaintenanceTableTaskQueue
+                SET Status = 4,
+                    CompletedAt = @Now,
+                    SkipReason = N'Повторная проверка перед командой: операция не помещается до StopStartingAt'
+                WHERE TableTaskID = @TaskID AND Status = 1;
+
+                UPDATE dbo.MaintenanceTableTaskQueue
+                SET Status = 4,
+                    CompletedAt = @Now,
+                    SkipReason = N'Оставшиеся операции таблицы не запускаются'
+                WHERE TableQueueID = @TableQueueID AND Status = 0;
+
+                UPDATE dbo.MaintenanceTableQueue
+                SET Status = 4,
+                    CompletedAt = @Now,
+                    SkipReason = N'Операция не была запущена до StopStartingAt'
+                WHERE TableQueueID = @TableQueueID AND Status = 1
+                  AND WorkerID = @WorkerID;
+
+                SET @TableQueueID = NULL;
+                CONTINUE;
+            END;
+
             SET @TaskStartedAt = SYSDATETIME();
 
             BEGIN TRY
