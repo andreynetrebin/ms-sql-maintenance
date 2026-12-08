@@ -166,20 +166,7 @@ LEFT JOIN dbo.IndexWorklist AS iw
 LEFT JOIN #TableSizes AS ts
     ON ts.ObjectID = sw.ObjectID
 WHERE sw.SessionID = @SessionID
-  AND sw.ProposedAction = 'UPDATE'
-  AND NOT
-  (
-      sw.IsIndexStatistics = 1
-      AND EXISTS
-      (
-          SELECT 1
-          FROM dbo.IndexWorklist AS ri
-          WHERE ri.SessionID = sw.SessionID
-            AND ri.ObjectID = sw.ObjectID
-            AND ri.IndexID = sw.IndexID
-            AND ri.ProposedAction = 'REBUILD'
-      )
-  );
+  AND sw.ProposedAction = 'UPDATE';
 
 IF NOT EXISTS (SELECT 1 FROM #Candidates)
     PRINT N'В Stage 1 нет задач REBUILD, REORGANIZE или UPDATE STATISTICS.';
