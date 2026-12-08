@@ -78,7 +78,8 @@ BEGIN
         @WorkersCount = WorkersCount,
         @MaxConcurrentRebuild = MaxConcurrentRebuild,
         @WindowStartAt = WindowStartAt,
-        @StopStartingAt = StopStartingAt
+        @StopStartingAt = StopStartingAt,
+        @MaxParallelDopBudget = MaxParallelDopBudget
     FROM dbo.MaintenanceExecution
     WHERE SessionID = @SessionID;
 
@@ -90,10 +91,6 @@ BEGIN
         THROW 51305, N'WorkerNo превышает WorkersCount.', 1;
     IF DB_ID(@TargetDatabase) IS NULL
         THROW 51306, N'Целевая база данных недоступна.', 1;
-
-    SELECT @MaxParallelDopBudget = MaxParallelDopBudget
-    FROM dbo.MaintenanceExecutionConfig
-    WHERE ConfigID = 1;
 
     IF @MaxParallelDopBudget IS NULL OR @MaxParallelDopBudget < 1
         THROW 51307, N'Некорректен MaxParallelDopBudget.', 1;
@@ -160,6 +157,24 @@ BEGIN
                 UPDATE dbo.MaintenanceExecution
                 SET Status = 4
                 WHERE SessionID = @SessionID AND Status IN (0, 1);
+
+                /* This worker has no command running now. Release its table
+                   after marking any remaining operations skipped. Other workers'
+                   currently running commands keep their table ownership. */
+                UPDATE dbo.MaintenanceTableQueue
+                SET Status = 4,
+                    CompletedAt = @Now,
+                    SkipReason = N'Оставшиеся операции таблицы не запускаются после StopStartingAt'
+                WHERE SessionID = @SessionID
+                  AND Status = 1
+                  AND WorkerID = @WorkerID
+                  AND NOT EXISTS
+                  (
+                      SELECT 1
+                      FROM dbo.MaintenanceTableTaskQueue AS active_task
+                      WHERE active_task.TableQueueID = MaintenanceTableQueue.TableQueueID
+                        AND active_task.Status = 1
+                  );
 
                 SELECT @RunningTables = COUNT(*)
                 FROM dbo.MaintenanceTableQueue
