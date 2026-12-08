@@ -40,9 +40,17 @@ IF NOT EXISTS
         MaxDop1MaxMB > 0
         AND MaxDop2MaxMB > MaxDop1MaxMB
         AND MaxDop4MaxMB > MaxDop2MaxMB
-        AND MaxDop8Value BETWEEN 1 AND 8
-        AND MaxParallelDopBudget BETWEEN 1 AND 64
+        AND MaxDop8Value IN (1, 2, 4, 8)
+        AND MaxParallelDopBudget BETWEEN 8 AND 64
+        AND MaxDop8Value <= MaxParallelDopBudget
     );
+GO
+
+/* Snapshot the parallelism budget per execution; config changes won't alter a running session. */
+IF COL_LENGTH(N'dbo.MaintenanceExecution', N'MaxParallelDopBudget') IS NULL
+    ALTER TABLE dbo.MaintenanceExecution
+    ADD MaxParallelDopBudget INT NOT NULL
+        CONSTRAINT DF_ME_MaxParallelDopBudget DEFAULT (16);
 GO
 
 /* One row per table and maintenance session. */
