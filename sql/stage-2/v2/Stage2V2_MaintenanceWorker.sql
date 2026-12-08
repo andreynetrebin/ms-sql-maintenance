@@ -6,6 +6,7 @@
     One worker owns one table at a time.
     Operations for a table are sequential: REBUILD -> REORGANIZE -> UPDATE_STATS.
     A global MAXDOP budget and MaxConcurrentRebuild are enforced at task start.
+    The MAXDOP budget is reread from MaintenanceExecution before every admission.
     Running commands are never killed when the maintenance window closes.
 */
 SET NOCOUNT ON;
@@ -430,6 +431,18 @@ BEGIN
 
             IF @LockResult < 0
                 THROW 51311, N'Не удалось получить блокировку проверки параллелизма.', 1;
+
+            /* Read the current budget while holding the same transaction-scoped
+               application lock used by every worker for admission. Updating
+               MaintenanceExecution.MaxParallelDopBudget therefore affects the
+               next admission check without restarting workers. A budget decrease
+               does not interrupt tasks that are already running. */
+            SELECT @MaxParallelDopBudget = MaxParallelDopBudget
+            FROM dbo.MaintenanceExecution
+            WHERE SessionID = @SessionID;
+
+            IF @MaxParallelDopBudget IS NULL OR @MaxParallelDopBudget < 1
+                THROW 51316, N'Некорректен текущий MaxParallelDopBudget в MaintenanceExecution.', 1;
 
             SELECT
                 @RunningDop = ISNULL(SUM(CONVERT(INT, MaxDOP)), 0),
