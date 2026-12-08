@@ -1,0 +1,340 @@
+/*
+    STAGE 2 V2 — BUILD TABLE-AFFINITY QUEUE
+    SQL Server 2014 / Standard Edition
+    Service database: ForReglament_UT
+
+    One table = one queue item = one worker owner.
+    Operations execute in phases: REBUILD -> REORGANIZE -> UPDATE_STATS.
+    All statistics updates use FULLSCAN.
+    This script only builds the queue; it does not execute maintenance.
+*/
+SET NOCOUNT ON;
+SET XACT_ABORT ON;
+GO
+USE [ForReglament_UT];
+GO
+
+DECLARE
+    @SessionID UNIQUEIDENTIFIER = NULL, -- REQUIRED: successful Stage 1 SessionID
+    @WindowStartAt DATETIME2(0) = SYSDATETIME();
+
+IF @SessionID IS NULL
+    THROW 51201, N'Укажите @SessionID успешной сессии Stage 1.', 1;
+
+DECLARE
+    @TargetDatabase SYSNAME,
+    @Stage1Status TINYINT,
+    @Stage1ErrorNumber INT,
+    @WindowEndAt DATETIME2(0),
+    @StopStartingAt DATETIME2(0),
+    @Now DATETIME2(0) = SYSDATETIME(),
+    @RemainingSeconds INT,
+    @WorkersCount TINYINT,
+    @MaxConcurrentRebuild TINYINT,
+    @ReserveSeconds INT,
+    @StartupOverheadSeconds INT,
+    @RebuildRate DECIMAL(12,2),
+    @ReorganizeRate DECIMAL(12,2),
+    @StatsFullscanRate DECIMAL(12,2),
+    @Dop1MaxMB DECIMAL(19,2),
+    @Dop2MaxMB DECIMAL(19,2),
+    @Dop4MaxMB DECIMAL(19,2),
+    @Dop8 TINYINT,
+    @DopBudget INT;
+
+SELECT
+    @TargetDatabase = TargetDatabase,
+    @Stage1Status = Status,
+    @Stage1ErrorNumber = ErrorNumber
+FROM dbo.MaintenanceSession
+WHERE SessionID = @SessionID;
+
+IF @TargetDatabase IS NULL
+    THROW 51202, N'SessionID не найден в dbo.MaintenanceSession.', 1;
+IF @Stage1Status <> 2 OR @Stage1ErrorNumber IS NOT NULL
+    THROW 51203, N'Stage 1 должен завершиться успешно.', 1;
+IF DB_ID(@TargetDatabase) IS NULL
+    THROW 51204, N'Целевая база данных недоступна.', 1;
+
+IF EXISTS (SELECT 1 FROM dbo.MaintenanceExecution WHERE SessionID = @SessionID)
+    THROW 51205, N'Для SessionID уже существует MaintenanceExecution. Повторное построение запрещено.', 1;
+IF EXISTS (SELECT 1 FROM dbo.MaintenanceTableQueue WHERE SessionID = @SessionID)
+    THROW 51206, N'Для SessionID уже существует MaintenanceTableQueue.', 1;
+IF EXISTS (SELECT 1 FROM dbo.MaintenanceTableTaskQueue WHERE SessionID = @SessionID)
+    THROW 51207, N'Для SessionID уже существует MaintenanceTableTaskQueue.', 1;
+
+SELECT
+    @WorkersCount = WorkersCount,
+    @MaxConcurrentRebuild = MaxConcurrentRebuild,
+    @ReserveSeconds = ReserveSeconds,
+    @StartupOverheadSeconds = StartupOverheadSeconds,
+    @RebuildRate = RebuildMBPerMinute,
+    @ReorganizeRate = ReorganizeMBPerMinute,
+    @StatsFullscanRate = StatsFullscanMBPerMinute,
+    @Dop1MaxMB = MaxDop1MaxMB,
+    @Dop2MaxMB = MaxDop2MaxMB,
+    @Dop4MaxMB = MaxDop4MaxMB,
+    @Dop8 = MaxDop8Value,
+    @DopBudget = MaxParallelDopBudget
+FROM dbo.MaintenanceExecutionConfig
+WHERE ConfigID = 1;
+
+IF @WorkersCount IS NULL OR @DopBudget IS NULL
+    THROW 51208, N'Не найдена или не обновлена конфигурация Stage 2 V2. Сначала примените миграцию схемы.', 1;
+IF @RebuildRate IS NULL OR @ReorganizeRate IS NULL OR @StatsFullscanRate IS NULL
+    THROW 51209, N'Не заданы скорости обслуживания в MaintenanceExecutionConfig.', 1;
+
+SET @WindowEndAt = DATEADD(HOUR, 8, @WindowStartAt);
+SET @StopStartingAt = DATEADD(SECOND, -@ReserveSeconds, @WindowEndAt);
+SET @RemainingSeconds =
+    CASE WHEN @Now >= @StopStartingAt THEN 0
+         WHEN @Now < @WindowStartAt THEN DATEDIFF(SECOND, @WindowStartAt, @StopStartingAt)
+         ELSE DATEDIFF(SECOND, @Now, @StopStartingAt) END;
+
+/* Base table size includes all indexes and is used only for the MAXDOP tier. */
+CREATE TABLE #TableSizes
+(
+    ObjectID INT NOT NULL PRIMARY KEY,
+    TableSizeMB DECIMAL(19,2) NOT NULL
+);
+
+DECLARE @Sql NVARCHAR(MAX);
+SET @Sql = N'
+INSERT INTO #TableSizes(ObjectID, TableSizeMB)
+SELECT p.object_id,
+       CONVERT(DECIMAL(19,2), SUM(CONVERT(DECIMAL(28,4), p.reserved_page_count)) * 8.0 / 1024.0)
+FROM ' + QUOTENAME(@TargetDatabase) + N'.sys.dm_db_partition_stats AS p
+INNER JOIN ' + QUOTENAME(@TargetDatabase) + N'.sys.tables AS t
+    ON t.object_id = p.object_id
+WHERE p.index_id >= 0
+GROUP BY p.object_id;';
+EXEC sys.sp_executesql @Sql;
+
+CREATE TABLE #Candidates
+(
+    TaskOrder TINYINT NOT NULL,
+    TaskType VARCHAR(20) NOT NULL,
+    ObjectID INT NOT NULL,
+    IndexID INT NULL,
+    StatsID INT NULL,
+    SchemaName SYSNAME NOT NULL,
+    TableName SYSNAME NOT NULL,
+    IndexName SYSNAME NULL,
+    StatsName SYSNAME NULL,
+    EstimatedWorkMB DECIMAL(19,2) NOT NULL,
+    RateMBPerMinute DECIMAL(12,2) NOT NULL
+);
+
+/* Index operations: Stage 1 already chooses exactly one action per index. */
+INSERT INTO #Candidates
+(
+    TaskOrder, TaskType, ObjectID, IndexID, StatsID,
+    SchemaName, TableName, IndexName, StatsName,
+    EstimatedWorkMB, RateMBPerMinute
+)
+SELECT
+    CASE ProposedAction WHEN 'REBUILD' THEN 1 ELSE 2 END,
+    ProposedAction,
+    ObjectID, IndexID, NULL,
+    SchemaName, TableName, IndexName, NULL,
+    ISNULL(SizeMB, 0),
+    CASE ProposedAction WHEN 'REBUILD' THEN @RebuildRate ELSE @ReorganizeRate END
+FROM dbo.IndexWorklist
+WHERE SessionID = @SessionID
+  AND ProposedAction IN ('REBUILD', 'REORGANIZE');
+
+/* Statistics are always FULLSCAN. Rebuild-maintained index stats are omitted. */
+INSERT INTO #Candidates
+(
+    TaskOrder, TaskType, ObjectID, IndexID, StatsID,
+    SchemaName, TableName, IndexName, StatsName,
+    EstimatedWorkMB, RateMBPerMinute
+)
+SELECT
+    3, 'UPDATE_STATS',
+    sw.ObjectID, sw.IndexID, sw.StatsID,
+    sw.SchemaName, sw.TableName, iw.IndexName, sw.StatsName,
+    CONVERT(DECIMAL(19,2),
+        CASE WHEN sw.IsIndexStatistics = 1 AND iw.SizeMB IS NOT NULL
+             THEN iw.SizeMB ELSE ISNULL(ts.TableSizeMB, 0) END),
+    @StatsFullscanRate
+FROM dbo.StatsWorklist AS sw
+LEFT JOIN dbo.IndexWorklist AS iw
+    ON iw.SessionID = sw.SessionID
+   AND iw.ObjectID = sw.ObjectID
+   AND iw.IndexID = sw.IndexID
+LEFT JOIN #TableSizes AS ts
+    ON ts.ObjectID = sw.ObjectID
+WHERE sw.SessionID = @SessionID
+  AND sw.ProposedAction = 'UPDATE'
+  AND NOT
+  (
+      sw.IsIndexStatistics = 1
+      AND EXISTS
+      (
+          SELECT 1
+          FROM dbo.IndexWorklist AS ri
+          WHERE ri.SessionID = sw.SessionID
+            AND ri.ObjectID = sw.ObjectID
+            AND ri.IndexID = sw.IndexID
+            AND ri.ProposedAction = 'REBUILD'
+      )
+  );
+
+IF NOT EXISTS (SELECT 1 FROM #Candidates)
+    PRINT N'В Stage 1 нет задач REBUILD, REORGANIZE или UPDATE STATISTICS.';
+
+/* Aggregate task durations per table; this is the scheduling weight. */
+CREATE TABLE #TableSummary
+(
+    ObjectID INT NOT NULL PRIMARY KEY,
+    SchemaName SYSNAME NOT NULL,
+    TableName SYSNAME NOT NULL,
+    TableSizeMB DECIMAL(19,2) NOT NULL,
+    MaxDOP TINYINT NOT NULL,
+    EstimatedDurationSeconds INT NOT NULL
+);
+
+;WITH PerTask AS
+(
+    SELECT
+        c.*,
+        CONVERT(BIGINT,
+            CASE WHEN c.EstimatedWorkMB <= 0 THEN 0
+                 WHEN CEILING(c.EstimatedWorkMB * 60.0 / c.RateMBPerMinute)
+                      + @StartupOverheadSeconds > 2147483647 THEN 2147483647
+                 ELSE CEILING(c.EstimatedWorkMB * 60.0 / c.RateMBPerMinute)
+                      + @StartupOverheadSeconds END) AS DurationSeconds
+    FROM #Candidates AS c
+),
+PerTable AS
+(
+    SELECT
+        p.ObjectID,
+        MAX(p.SchemaName) AS SchemaName,
+        MAX(p.TableName) AS TableName,
+        ISNULL(MAX(ts.TableSizeMB), 0) AS TableSizeMB,
+        SUM(p.DurationSeconds) AS TotalDuration
+    FROM PerTask AS p
+    LEFT JOIN #TableSizes AS ts ON ts.ObjectID = p.ObjectID
+    GROUP BY p.ObjectID
+)
+INSERT INTO #TableSummary
+(
+    ObjectID, SchemaName, TableName, TableSizeMB, MaxDOP, EstimatedDurationSeconds
+)
+SELECT
+    ObjectID, SchemaName, TableName, TableSizeMB,
+    CASE
+        WHEN TableSizeMB <= @Dop1MaxMB THEN 1
+        WHEN TableSizeMB <= @Dop2MaxMB THEN 2
+        WHEN TableSizeMB <= @Dop4MaxMB THEN 4
+        ELSE @Dop8
+    END,
+    CASE WHEN TotalDuration > 2147483647 THEN 2147483647
+         ELSE CONVERT(INT, TotalDuration) END
+FROM PerTable;
+
+/* Persist the execution snapshot and all table/task queue rows atomically. */
+BEGIN TRY
+    BEGIN TRANSACTION;
+
+    INSERT INTO dbo.MaintenanceExecution
+    (
+        SessionID, TargetDatabase, Status,
+        WindowStartAt, WindowEndAt, StopStartingAt,
+        WorkersCount, MaxConcurrentRebuild, ReserveSeconds
+    )
+    VALUES
+    (
+        @SessionID, @TargetDatabase, 0,
+        @WindowStartAt, @WindowEndAt, @StopStartingAt,
+        @WorkersCount, @MaxConcurrentRebuild, @ReserveSeconds
+    );
+
+    INSERT INTO dbo.MaintenanceTableQueue
+    (
+        SessionID, ObjectID, SchemaName, TableName,
+        TableSizeMB, MaxDOP, EstimatedDurationSeconds, Status, SkipReason
+    )
+    SELECT
+        @SessionID, s.ObjectID, s.SchemaName, s.TableName,
+        s.TableSizeMB, s.MaxDOP, s.EstimatedDurationSeconds,
+        CASE WHEN s.TableSizeMB <= 0 THEN 4
+             WHEN s.EstimatedDurationSeconds > @RemainingSeconds THEN 4
+             ELSE 0 END,
+        CASE WHEN s.TableSizeMB <= 0
+             THEN N'Не удалось определить положительный размер таблицы'
+             WHEN s.EstimatedDurationSeconds > @RemainingSeconds
+             THEN N'Суммарная оценка операций таблицы не помещается до StopStartingAt'
+             ELSE NULL END
+    FROM #TableSummary AS s;
+
+    INSERT INTO dbo.MaintenanceTableTaskQueue
+    (
+        TableQueueID, SessionID, TaskOrder, TaskType, Status,
+        ObjectID, IndexID, StatsID,
+        SchemaName, TableName, IndexName, StatsName,
+        EstimatedWorkMB, EstimatedDurationSeconds, MaxDOP, SkipReason
+    )
+    SELECT
+        tq.TableQueueID, @SessionID, c.TaskOrder, c.TaskType,
+        CASE WHEN tq.Status = 4 OR c.EstimatedWorkMB <= 0 THEN 4 ELSE 0 END,
+        c.ObjectID, c.IndexID, c.StatsID,
+        c.SchemaName, c.TableName, c.IndexName, c.StatsName,
+        c.EstimatedWorkMB,
+        CONVERT(INT,
+            CASE WHEN c.EstimatedWorkMB <= 0 THEN 0
+                 WHEN CEILING(c.EstimatedWorkMB * 60.0 / c.RateMBPerMinute)
+                      + @StartupOverheadSeconds > 2147483647 THEN 2147483647
+                 ELSE CEILING(c.EstimatedWorkMB * 60.0 / c.RateMBPerMinute)
+                      + @StartupOverheadSeconds END),
+        tq.MaxDOP,
+        CASE WHEN tq.Status = 4 THEN tq.SkipReason
+             WHEN c.EstimatedWorkMB <= 0 THEN N'Не удалось определить положительный объём данных'
+             ELSE NULL END
+    FROM #Candidates AS c
+    INNER JOIN dbo.MaintenanceTableQueue AS tq
+        ON tq.SessionID = @SessionID
+       AND tq.ObjectID = c.ObjectID;
+
+    COMMIT TRANSACTION;
+END TRY
+BEGIN CATCH
+    IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;
+    THROW;
+END CATCH;
+
+/* Summary */
+SELECT
+    e.SessionID, e.TargetDatabase, e.Status AS ExecutionStatus,
+    e.WindowStartAt, e.WindowEndAt, e.StopStartingAt,
+    e.WorkersCount, e.MaxConcurrentRebuild, e.ReserveSeconds,
+    @DopBudget AS MaxParallelDopBudget,
+    @RemainingSeconds AS RemainingSecondsAtQueueBuild,
+    COUNT(tq.TableQueueID) AS TotalTables,
+    SUM(CASE WHEN tq.Status = 0 THEN 1 ELSE 0 END) AS QueuedTables,
+    SUM(CASE WHEN tq.Status = 4 THEN 1 ELSE 0 END) AS SkippedTables
+FROM dbo.MaintenanceExecution AS e
+LEFT JOIN dbo.MaintenanceTableQueue AS tq ON tq.SessionID = e.SessionID
+WHERE e.SessionID = @SessionID
+GROUP BY e.SessionID, e.TargetDatabase, e.Status, e.WindowStartAt,
+         e.WindowEndAt, e.StopStartingAt, e.WorkersCount,
+         e.MaxConcurrentRebuild, e.ReserveSeconds;
+
+SELECT TaskType, Status, COUNT(*) AS TaskCount,
+       SUM(EstimatedWorkMB) AS TotalWorkMB,
+       SUM(EstimatedDurationSeconds) AS SumEstimatedSeconds
+FROM dbo.MaintenanceTableTaskQueue
+WHERE SessionID = @SessionID
+GROUP BY TaskType, Status
+ORDER BY CASE TaskType WHEN 'REBUILD' THEN 1 WHEN 'REORGANIZE' THEN 2 ELSE 3 END, Status;
+
+SELECT SchemaName, TableName, TableSizeMB, MaxDOP,
+       EstimatedDurationSeconds, Status, SkipReason
+FROM dbo.MaintenanceTableQueue
+WHERE SessionID = @SessionID
+ORDER BY EstimatedDurationSeconds DESC, TableQueueID;
+
+PRINT N'Stage 2 V2 table-affinity queue built. No maintenance commands were executed.';
+GO
