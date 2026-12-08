@@ -255,7 +255,7 @@ BEGIN
                     ;WITH NextTable AS
                     (
                         SELECT TOP (1) *
-                        FROM dbo.MaintenanceTableQueue WITH (READPAST, UPDLOCK, ROWLOCK)
+                        FROM dbo.MaintenanceTableQueue WITH (UPDLOCK, ROWLOCK)
                         WHERE SessionID = @SessionID AND Status = 0
                         ORDER BY EstimatedDurationSeconds DESC, TableQueueID
                     )
