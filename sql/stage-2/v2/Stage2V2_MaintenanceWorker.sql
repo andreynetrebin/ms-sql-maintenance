@@ -48,6 +48,7 @@ BEGIN
         @TableStartedAt DATETIME2(0),
         @TaskID BIGINT,
         @TaskType VARCHAR(20),
+        @IndexID INT,
         @IndexName SYSNAME,
         @StatsName SYSNAME,
         @TaskMaxDOP INT,
@@ -329,6 +330,7 @@ BEGIN
             SELECT TOP (1)
                 @TaskID = TableTaskID,
                 @TaskType = TaskType,
+                @IndexID = IndexID,
                 @IndexName = IndexName,
                 @StatsName = StatsName,
                 @TaskMaxDOP = MaxDOP,
@@ -481,6 +483,21 @@ BEGIN
                     ErrorNumber = NULL,
                     ErrorMessage = NULL
                 WHERE TableTaskID = @TaskID AND Status = 1;
+
+                /* Successful REBUILD refreshes that index's statistics.
+                   If REBUILD fails, the queued UPDATE_STATS task remains eligible. */
+                IF @TaskType = 'REBUILD' AND @IndexID IS NOT NULL
+                BEGIN
+                    UPDATE dbo.MaintenanceTableTaskQueue
+                    SET Status = 4,
+                        CompletedAt = @TaskCompletedAt,
+                        SkipReason = N'Индексная статистика обновлена успешным REBUILD'
+                    WHERE TableQueueID = @TableQueueID
+                      AND ObjectID = @ObjectID
+                      AND IndexID = @IndexID
+                      AND TaskType = 'UPDATE_STATS'
+                      AND Status = 0;
+                END;
 
                 PRINT N'Worker ' + CONVERT(NVARCHAR(10), @WorkerNo)
                     + N' completed ' + @TaskType
