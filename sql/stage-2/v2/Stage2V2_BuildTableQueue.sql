@@ -39,7 +39,8 @@ DECLARE
     @Dop2MaxMB DECIMAL(19,2),
     @Dop4MaxMB DECIMAL(19,2),
     @Dop8 TINYINT,
-    @DopBudget INT;
+    @DopBudget INT,
+    @ParallelStatsSameTable BIT = 0;
 
 IF @SessionID IS NULL
 BEGIN
@@ -110,6 +111,28 @@ WHERE ConfigID = 1;
 
 IF @WorkersCount IS NULL OR @DopBudget IS NULL
     THROW 51208, N'Не найдена или не обновлена конфигурация Stage 2 V2. Сначала примените миграцию схемы.', 1;
+
+/* SQL Server 2014 needs global TF 7471 for concurrent UPDATE STATISTICS
+   on different statistics of the same table. */
+CREATE TABLE #TraceStatus
+(
+    TraceFlag INT,
+    Status INT,
+    [Global] INT,
+    [Session] INT
+);
+
+INSERT INTO #TraceStatus
+EXEC (N'DBCC TRACESTATUS (7471, -1) WITH NO_INFOMSGS;');
+
+SELECT @ParallelStatsSameTable =
+    CASE WHEN EXISTS
+    (
+        SELECT 1
+        FROM #TraceStatus
+        WHERE TraceFlag = 7471 AND Status = 1 AND [Global] = 1
+    )
+    THEN 1 ELSE 0 END;
 IF @RebuildRate IS NULL OR @ReorganizeRate IS NULL
    OR @StatsFullscanRate IS NULL OR @StatsColumnsFullscanRate IS NULL
    OR @StatsColumnsFullscanRate <= 0
@@ -353,6 +376,7 @@ PerTable AS
         r.StatsMaxDuration,
         r.StatsTotalDuration,
         CASE
+            WHEN @ParallelStatsSameTable = 0 THEN 1
             WHEN @DopBudget / CASE
                 WHEN r.TableSizeMB <= @Dop1MaxMB THEN 1
                 WHEN r.TableSizeMB <= @Dop2MaxMB THEN 2
@@ -500,5 +524,8 @@ FROM dbo.MaintenanceTableQueue
 WHERE SessionID = @SessionID
 ORDER BY EstimatedDurationSeconds DESC, TableQueueID;
 
-PRINT N'Stage 2 V2.1 task-parallel queue built. No maintenance commands were executed.';
+PRINT CASE WHEN @ParallelStatsSameTable = 1
+    THEN N'Stage 2 V2.1 queue built: TF 7471 enabled; same-table UPDATE_STATS parallelism is available. No maintenance commands were executed.'
+    ELSE N'Stage 2 V2.1 queue built: TF 7471 disabled; same-table UPDATE_STATS estimate is serial. No maintenance commands were executed.'
+END;
 GO
