@@ -353,12 +353,6 @@ PerTable AS
         r.StatsMaxDuration,
         r.StatsTotalDuration,
         CASE
-            WHEN @WorkersCount < CASE
-                WHEN r.TableSizeMB <= @Dop1MaxMB THEN 1
-                WHEN r.TableSizeMB <= @Dop2MaxMB THEN 2
-                WHEN r.TableSizeMB <= @Dop4MaxMB THEN 4
-                ELSE @Dop8
-            END THEN @WorkersCount
             WHEN @DopBudget / CASE
                 WHEN r.TableSizeMB <= @Dop1MaxMB THEN 1
                 WHEN r.TableSizeMB <= @Dop2MaxMB THEN 2
