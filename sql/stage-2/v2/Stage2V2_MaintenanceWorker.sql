@@ -533,14 +533,6 @@ BEGIN
             BEGIN TRY
                 IF @TaskType IN ('REBUILD', 'REORGANIZE') AND @IndexName IS NULL
                     THROW 51312, N'Для индексной операции не заполнен IndexName.', 1;
-                IF @TaskType = 'UPDATE_STATS' AND @StatsName IS NOT NULL
-                    SET @Sql = N'UPDATE STATISTICS '
-                        + QUOTENAME(@TargetDatabase) + N'.'
-                        + QUOTENAME(@SchemaName) + N'.' + QUOTENAME(@TableName)
-                        + N' ' + QUOTENAME(@StatsName)
-                        + N' WITH FULLSCAN, MAXDOP = '
-                        + CONVERT(NVARCHAR(10), @TaskMaxDOP) + N';';
-
                 IF @TaskType = 'REBUILD'
                     SET @Sql = N'ALTER INDEX ' + QUOTENAME(@IndexName)
                         + N' ON ' + QUOTENAME(@TargetDatabase) + N'.'
