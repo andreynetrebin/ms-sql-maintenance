@@ -222,45 +222,48 @@ BEGIN
              WHERE SessionID = @SessionID AND Status = 0))
             BREAK;
 
-        IF SYSDATETIME() >= @StopStartingAt AND @ActiveCount > 0
+        IF SYSDATETIME() >= @StopStartingAt
         BEGIN
-            SELECT TOP (1)
-                @TaskID = SpecialTaskID,
-                @SPID = WorkerSPID,
-                @LoginTime = WorkerLoginTime
-            FROM dbo.MaintenanceSpecialReorganizeQueue
-            WHERE SessionID = @SessionID AND Status = 1
-            ORDER BY StartedAt;
-
-            SELECT @CurrentLoginTime = login_time
-            FROM sys.dm_exec_sessions
-            WHERE session_id = @SPID;
-
-            /* Protect against SPID reuse: only KILL the exact worker session. */
-            IF @SPID IS NOT NULL AND @CurrentLoginTime = @LoginTime
-               AND EXISTS (SELECT 1 FROM sys.dm_exec_requests WHERE session_id = @SPID)
+            IF @ActiveCount > 0
             BEGIN
-                SET @KillSql = N'KILL ' + CONVERT(NVARCHAR(10), @SPID) + N';';
-                EXEC (@KillSql);
+                SELECT TOP (1)
+                    @TaskID = SpecialTaskID,
+                    @SPID = WorkerSPID,
+                    @LoginTime = WorkerLoginTime
+                FROM dbo.MaintenanceSpecialReorganizeQueue
+                WHERE SessionID = @SessionID AND Status = 1
+                ORDER BY StartedAt;
 
-                WHILE EXISTS
-                (
-                    SELECT 1 FROM sys.dm_exec_sessions
-                    WHERE session_id = @SPID AND login_time = @LoginTime
-                )
-                    WAITFOR DELAY '00:00:02';
+                SELECT @CurrentLoginTime = login_time
+                FROM sys.dm_exec_sessions
+                WHERE session_id = @SPID;
+
+                /* Protect against SPID reuse: only KILL the exact worker session. */
+                IF @SPID IS NOT NULL AND @CurrentLoginTime = @LoginTime
+                   AND EXISTS (SELECT 1 FROM sys.dm_exec_requests WHERE session_id = @SPID)
+                BEGIN
+                    SET @KillSql = N'KILL ' + CONVERT(NVARCHAR(10), @SPID) + N';';
+                    EXEC (@KillSql);
+
+                    WHILE EXISTS
+                    (
+                        SELECT 1 FROM sys.dm_exec_sessions
+                        WHERE session_id = @SPID AND login_time = @LoginTime
+                    )
+                        WAITFOR DELAY '00:00:02';
+                END;
+
+                UPDATE dbo.MaintenanceSpecialReorganizeQueue
+                SET Status = 4,
+                    CompletedAt = SYSDATETIME(),
+                    ActualDurationSeconds =
+                        CASE WHEN StartedAt IS NULL THEN NULL
+                             ELSE DATEDIFF(SECOND, StartedAt, SYSDATETIME()) END,
+                    SkipReason = N'Операция отменена watchdog по достижении StopStartingAt; результат REORGANIZE считается неопределённым',
+                    WorkerSPID = NULL,
+                    WorkerLoginTime = NULL
+                WHERE SpecialTaskID = @TaskID AND Status = 1;
             END;
-
-            UPDATE dbo.MaintenanceSpecialReorganizeQueue
-            SET Status = 4,
-                CompletedAt = SYSDATETIME(),
-                ActualDurationSeconds =
-                    CASE WHEN StartedAt IS NULL THEN NULL
-                         ELSE DATEDIFF(SECOND, StartedAt, SYSDATETIME()) END,
-                SkipReason = N'Операция отменена watchdog по достижении StopStartingAt; результат REORGANIZE считается неопределённым',
-                WorkerSPID = NULL,
-                WorkerLoginTime = NULL
-            WHERE SpecialTaskID = @TaskID AND Status = 1;
 
             UPDATE dbo.MaintenanceSpecialReorganizeQueue
             SET Status = 4,
