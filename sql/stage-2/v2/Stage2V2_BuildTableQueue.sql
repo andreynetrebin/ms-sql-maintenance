@@ -34,6 +34,7 @@ DECLARE
     @RebuildRate DECIMAL(12,2),
     @ReorganizeRate DECIMAL(12,2),
     @StatsFullscanRate DECIMAL(12,2),
+    @StatsColumnsFullscanRate DECIMAL(12,2),
     @Dop1MaxMB DECIMAL(19,2),
     @Dop2MaxMB DECIMAL(19,2),
     @Dop4MaxMB DECIMAL(19,2),
@@ -104,6 +105,7 @@ SELECT
     @RebuildRate = RebuildMBPerMinute,
     @ReorganizeRate = ReorganizeMBPerMinute,
     @StatsFullscanRate = StatsFullscanMBPerMinute,
+    @StatsColumnsFullscanRate = StatsColumnsFullscanMBPerMinute,
     @Dop1MaxMB = MaxDop1MaxMB,
     @Dop2MaxMB = MaxDop2MaxMB,
     @Dop4MaxMB = MaxDop4MaxMB,
@@ -114,7 +116,9 @@ WHERE ConfigID = 1;
 
 IF @WorkersCount IS NULL OR @DopBudget IS NULL
     THROW 51208, N'Не найдена или не обновлена конфигурация Stage 2 V2. Сначала примените миграцию схемы.', 1;
-IF @RebuildRate IS NULL OR @ReorganizeRate IS NULL OR @StatsFullscanRate IS NULL
+IF @RebuildRate IS NULL OR @ReorganizeRate IS NULL
+   OR @StatsFullscanRate IS NULL OR @StatsColumnsFullscanRate IS NULL
+   OR @StatsColumnsFullscanRate <= 0
     THROW 51209, N'Не заданы скорости обслуживания в MaintenanceExecutionConfig.', 1;
 
 SET @WindowEndAt = DATEADD(HOUR, 8, @WindowStartAt);
@@ -213,7 +217,7 @@ SELECT
     sw.ObjectID, NULL, NULL,
     MAX(sw.SchemaName), MAX(sw.TableName), NULL, NULL,
     ISNULL(MAX(ts.TableSizeMB), 0),
-    @StatsFullscanRate
+    @StatsColumnsFullscanRate
 FROM dbo.StatsWorklist AS sw
 LEFT JOIN #TableSizes AS ts
     ON ts.ObjectID = sw.ObjectID
@@ -248,6 +252,12 @@ CREATE TABLE #TableSummary
                       + @StartupOverheadSeconds END) AS DurationSeconds
     FROM #Candidates AS c
 ),
+RebuildIndexes AS
+(
+    SELECT DISTINCT ObjectID, IndexID
+    FROM #Candidates
+    WHERE TaskType = 'REBUILD'
+),
 PerTable AS
 (
     SELECT
@@ -255,27 +265,22 @@ PerTable AS
         MAX(p.SchemaName) AS SchemaName,
         MAX(p.TableName) AS TableName,
         ISNULL(MAX(ts.TableSizeMB), 0) AS TableSizeMB,
-        /* An index-statistics task paired with REBUILD is fallback work:
-           count neither in the normal-path table weight nor twice with REBUILD.
-           The task remains queued and can execute if REBUILD fails. */
+        /* Index-statistics tasks paired with REBUILD are fallback work:
+           do not include them in the normal-path estimate. */
         SUM
         (
             CASE
                 WHEN p.TaskType = 'UPDATE_STATS'
                  AND p.IndexID IS NOT NULL
-                 AND EXISTS
-                 (
-                     SELECT 1
-                     FROM #Candidates AS rb
-                     WHERE rb.TaskType = 'REBUILD'
-                       AND rb.ObjectID = p.ObjectID
-                       AND rb.IndexID = p.IndexID
-                 )
+                 AND rb.ObjectID IS NOT NULL
                 THEN 0
                 ELSE p.DurationSeconds
             END
         ) AS TotalDuration
     FROM PerTask AS p
+    LEFT JOIN RebuildIndexes AS rb
+        ON rb.ObjectID = p.ObjectID
+       AND rb.IndexID = p.IndexID
     LEFT JOIN #TableSizes AS ts ON ts.ObjectID = p.ObjectID
     GROUP BY p.ObjectID
 )
