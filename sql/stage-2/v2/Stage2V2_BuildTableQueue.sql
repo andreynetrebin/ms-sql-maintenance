@@ -1,9 +1,9 @@
 /*
-    STAGE 2 V2 — BUILD TABLE-AFFINITY QUEUE
+    STAGE 2 V2.1 — BUILD TASK-PARALLEL QUEUE
     SQL Server 2014 / Standard Edition
     Service database: ForReglament_UT
 
-    One table = one queue item = one worker owner.
+    One table = one parent queue item; independent UPDATE_STATS tasks may run concurrently.
     Operations execute in phases: REBUILD -> REORGANIZE -> UPDATE_STATS.
     All statistics updates use FULLSCAN.
     This script only builds the queue; it does not execute maintenance.
@@ -292,15 +292,13 @@ RebuildIndexes AS
     FROM #Candidates
     WHERE TaskType = 'REBUILD'
 ),
-PerTable AS
+PerTableRaw AS
 (
     SELECT
         p.ObjectID,
         MAX(p.SchemaName) AS SchemaName,
         MAX(p.TableName) AS TableName,
         ISNULL(MAX(ts.TableSizeMB), 0) AS TableSizeMB,
-        /* Index-statistics tasks paired with REBUILD are fallback work:
-           do not include them in the normal-path estimate. */
         SUM
         (
             CASE
@@ -308,30 +306,103 @@ PerTable AS
                  AND p.IndexID IS NOT NULL
                  AND rb.ObjectID IS NOT NULL
                 THEN 0
-                ELSE p.DurationSeconds
+                WHEN p.TaskType <> 'UPDATE_STATS'
+                THEN p.DurationSeconds
+                ELSE 0
             END
-        ) AS TotalDuration
+        ) AS SequentialDuration,
+        SUM
+        (
+            CASE
+                WHEN p.TaskType = 'UPDATE_STATS'
+                 AND NOT (p.IndexID IS NOT NULL AND rb.ObjectID IS NOT NULL)
+                THEN p.DurationSeconds
+                ELSE 0
+            END
+        ) AS StatsTotalDuration,
+        MAX
+        (
+            CASE
+                WHEN p.TaskType = 'UPDATE_STATS'
+                 AND NOT (p.IndexID IS NOT NULL AND rb.ObjectID IS NOT NULL)
+                THEN p.DurationSeconds
+                ELSE 0
+            END
+        ) AS StatsMaxDuration
     FROM PerTask AS p
     LEFT JOIN RebuildIndexes AS rb
         ON rb.ObjectID = p.ObjectID
        AND rb.IndexID = p.IndexID
     LEFT JOIN #TableSizes AS ts ON ts.ObjectID = p.ObjectID
     GROUP BY p.ObjectID
+),
+PerTable AS
+(
+    SELECT
+        r.ObjectID,
+        r.SchemaName,
+        r.TableName,
+        r.TableSizeMB,
+        CASE
+            WHEN r.TableSizeMB <= @Dop1MaxMB THEN 1
+            WHEN r.TableSizeMB <= @Dop2MaxMB THEN 2
+            WHEN r.TableSizeMB <= @Dop4MaxMB THEN 4
+            ELSE @Dop8
+        END AS TableDOP,
+        r.SequentialDuration,
+        r.StatsMaxDuration,
+        r.StatsTotalDuration,
+        CASE
+            WHEN @WorkersCount < CASE
+                WHEN r.TableSizeMB <= @Dop1MaxMB THEN 1
+                WHEN r.TableSizeMB <= @Dop2MaxMB THEN 2
+                WHEN r.TableSizeMB <= @Dop4MaxMB THEN 4
+                ELSE @Dop8
+            END THEN @WorkersCount
+            WHEN @DopBudget / CASE
+                WHEN r.TableSizeMB <= @Dop1MaxMB THEN 1
+                WHEN r.TableSizeMB <= @Dop2MaxMB THEN 2
+                WHEN r.TableSizeMB <= @Dop4MaxMB THEN 4
+                ELSE @Dop8
+            END < @WorkersCount
+            THEN CASE
+                WHEN @DopBudget / CASE
+                    WHEN r.TableSizeMB <= @Dop1MaxMB THEN 1
+                    WHEN r.TableSizeMB <= @Dop2MaxMB THEN 2
+                    WHEN r.TableSizeMB <= @Dop4MaxMB THEN 4
+                    ELSE @Dop8
+                END < 1 THEN 1
+                ELSE @DopBudget / CASE
+                    WHEN r.TableSizeMB <= @Dop1MaxMB THEN 1
+                    WHEN r.TableSizeMB <= @Dop2MaxMB THEN 2
+                    WHEN r.TableSizeMB <= @Dop4MaxMB THEN 4
+                    ELSE @Dop8
+                END
+            END
+            ELSE @WorkersCount
+        END AS StatsConcurrency
+    FROM PerTableRaw AS r
 )
 INSERT INTO #TableSummary
 (
     ObjectID, SchemaName, TableName, TableSizeMB, MaxDOP, EstimatedDurationSeconds
 )
 SELECT
-    ObjectID, SchemaName, TableName, TableSizeMB,
+    ObjectID, SchemaName, TableName, TableSizeMB, TableDOP,
     CASE
-        WHEN TableSizeMB <= @Dop1MaxMB THEN 1
-        WHEN TableSizeMB <= @Dop2MaxMB THEN 2
-        WHEN TableSizeMB <= @Dop4MaxMB THEN 4
-        ELSE @Dop8
-    END,
-    CASE WHEN TotalDuration > 2147483647 THEN 2147483647
-         ELSE CONVERT(INT, TotalDuration) END
+        WHEN SequentialDuration
+             + CASE WHEN StatsMaxDuration >= CEILING(StatsTotalDuration * 1.0 / NULLIF(StatsConcurrency, 0))
+                    THEN StatsMaxDuration
+                    ELSE CEILING(StatsTotalDuration * 1.0 / NULLIF(StatsConcurrency, 0))
+               END > 2147483647
+        THEN 2147483647
+        ELSE CONVERT(INT,
+            SequentialDuration
+            + CASE WHEN StatsMaxDuration >= CEILING(StatsTotalDuration * 1.0 / NULLIF(StatsConcurrency, 0))
+                   THEN StatsMaxDuration
+                   ELSE CEILING(StatsTotalDuration * 1.0 / NULLIF(StatsConcurrency, 0))
+              END)
+    END
 FROM PerTable;
 
 /* Persist the execution snapshot and all table/task queue rows atomically. */
@@ -435,5 +506,5 @@ FROM dbo.MaintenanceTableQueue
 WHERE SessionID = @SessionID
 ORDER BY EstimatedDurationSeconds DESC, TableQueueID;
 
-PRINT N'Stage 2 V2 table-affinity queue built. No maintenance commands were executed.';
+PRINT N'Stage 2 V2.1 task-parallel queue built. No maintenance commands were executed.';
 GO
