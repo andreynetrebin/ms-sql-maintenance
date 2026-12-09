@@ -20,8 +20,9 @@ IF OBJECT_ID(N'dbo.usp_MaintenanceWorkerV2', N'P') IS NOT NULL
 GO
 
 CREATE PROCEDURE dbo.usp_MaintenanceWorkerV2
-    @SessionID UNIQUEIDENTIFIER,
-    @WorkerNo INT
+    @SessionID UNIQUEIDENTIFIER = NULL,
+    @WorkerNo INT = NULL,
+    @TargetDatabaseFilter SYSNAME = NULL
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -69,10 +70,26 @@ BEGIN
         @HasTask BIT,
         @TableErrorCount INT;
 
-    IF @SessionID IS NULL
-        THROW 51301, N'Не указан @SessionID.', 1;
     IF @WorkerNo IS NULL OR @WorkerNo < 1
         THROW 51302, N'@WorkerNo должен быть положительным числом.', 1;
+
+    IF @SessionID IS NULL
+    BEGIN
+        DECLARE @ActiveExecutionCount INT;
+
+        SELECT @ActiveExecutionCount = COUNT(*)
+        FROM dbo.MaintenanceExecution AS me
+        WHERE me.Status IN (0, 1, 4)
+          AND (@TargetDatabaseFilter IS NULL OR me.TargetDatabase = @TargetDatabaseFilter);
+
+        IF @ActiveExecutionCount <> 1
+            THROW 51301, N'Автоматический выбор SessionID невозможен: должно быть ровно одно активное исполнение. Укажите SessionID явно или задайте TargetDatabaseFilter.', 1;
+
+        SELECT TOP (1) @SessionID = me.SessionID
+        FROM dbo.MaintenanceExecution AS me
+        WHERE me.Status IN (0, 1, 4)
+          AND (@TargetDatabaseFilter IS NULL OR me.TargetDatabase = @TargetDatabaseFilter);
+    END;
 
     SELECT
         @TargetDatabase = TargetDatabase,
@@ -516,9 +533,6 @@ BEGIN
             BEGIN TRY
                 IF @TaskType IN ('REBUILD', 'REORGANIZE') AND @IndexName IS NULL
                     THROW 51312, N'Для индексной операции не заполнен IndexName.', 1;
-                IF @TaskType = 'UPDATE_STATS' AND @StatsName IS NULL
-                    THROW 51313, N'Для UPDATE_STATS не заполнен StatsName.', 1;
-
                 IF @TaskType = 'REBUILD'
                     SET @Sql = N'ALTER INDEX ' + QUOTENAME(@IndexName)
                         + N' ON ' + QUOTENAME(@TargetDatabase) + N'.'
@@ -529,12 +543,18 @@ BEGIN
                         + N' ON ' + QUOTENAME(@TargetDatabase) + N'.'
                         + QUOTENAME(@SchemaName) + N'.' + QUOTENAME(@TableName)
                         + N' REORGANIZE;';
-                ELSE IF @TaskType = 'UPDATE_STATS'
+                ELSE IF @TaskType = 'UPDATE_STATS' AND @StatsName IS NOT NULL
                     SET @Sql = N'UPDATE STATISTICS '
                         + QUOTENAME(@TargetDatabase) + N'.'
                         + QUOTENAME(@SchemaName) + N'.' + QUOTENAME(@TableName)
                         + N' ' + QUOTENAME(@StatsName)
                         + N' WITH FULLSCAN, MAXDOP = '
+                        + CONVERT(NVARCHAR(10), @TaskMaxDOP) + N';';
+                ELSE IF @TaskType = 'UPDATE_STATS' AND @StatsName IS NULL
+                    SET @Sql = N'UPDATE STATISTICS '
+                        + QUOTENAME(@TargetDatabase) + N'.'
+                        + QUOTENAME(@SchemaName) + N'.' + QUOTENAME(@TableName)
+                        + N' WITH FULLSCAN, COLUMNS, MAXDOP = '
                         + CONVERT(NVARCHAR(10), @TaskMaxDOP) + N';';
                 ELSE
                     THROW 51314, N'Неизвестный TaskType.', 1;

@@ -15,11 +15,9 @@ USE [ForReglament_UT];
 GO
 
 DECLARE
-    @SessionID UNIQUEIDENTIFIER = NULL, -- REQUIRED: successful Stage 1 SessionID
+    @SessionID UNIQUEIDENTIFIER = NULL, -- NULL = resolve the only recent eligible Stage 1 session
+    @TargetDatabaseFilter SYSNAME = NULL, -- optionally restrict automatic resolution to one database
     @WindowStartAt DATETIME2(0) = SYSDATETIME();
-
-IF @SessionID IS NULL
-    THROW 51201, N'Укажите @SessionID успешной сессии Stage 1.', 1;
 
 DECLARE
     @TargetDatabase SYSNAME,
@@ -36,11 +34,30 @@ DECLARE
     @RebuildRate DECIMAL(12,2),
     @ReorganizeRate DECIMAL(12,2),
     @StatsFullscanRate DECIMAL(12,2),
+    @StatsColumnsFullscanRate DECIMAL(12,2),
     @Dop1MaxMB DECIMAL(19,2),
     @Dop2MaxMB DECIMAL(19,2),
     @Dop4MaxMB DECIMAL(19,2),
     @Dop8 TINYINT,
     @DopBudget INT;
+
+IF @SessionID IS NULL
+BEGIN
+    IF @TargetDatabaseFilter IS NULL
+        THROW 51201, N'Для автоматического выбора SessionID задайте @TargetDatabaseFilter.', 1;
+
+    /* Select the latest Stage 1 run for the configured database. If that run
+       failed or is still running, fail closed instead of falling back to an
+       older successful session. */
+    SELECT TOP (1) @SessionID = ms.SessionID
+    FROM dbo.MaintenanceSession AS ms
+    WHERE ms.TargetDatabase = @TargetDatabaseFilter
+      AND ms.StartedAt >= DATEADD(HOUR, -12, SYSDATETIME())
+    ORDER BY ms.StartedAt DESC, ms.SessionID DESC;
+
+    IF @SessionID IS NULL
+        THROW 51201, N'За последние 12 часов не найдена сессия Stage 1 для указанной базы данных.', 1;
+END;
 
 SELECT
     @TargetDatabase = TargetDatabase,
@@ -71,6 +88,7 @@ SELECT
     @RebuildRate = RebuildMBPerMinute,
     @ReorganizeRate = ReorganizeMBPerMinute,
     @StatsFullscanRate = StatsFullscanMBPerMinute,
+    @StatsColumnsFullscanRate = StatsColumnsFullscanMBPerMinute,
     @Dop1MaxMB = MaxDop1MaxMB,
     @Dop2MaxMB = MaxDop2MaxMB,
     @Dop4MaxMB = MaxDop4MaxMB,
@@ -81,7 +99,9 @@ WHERE ConfigID = 1;
 
 IF @WorkersCount IS NULL OR @DopBudget IS NULL
     THROW 51208, N'Не найдена или не обновлена конфигурация Stage 2 V2. Сначала примените миграцию схемы.', 1;
-IF @RebuildRate IS NULL OR @ReorganizeRate IS NULL OR @StatsFullscanRate IS NULL
+IF @RebuildRate IS NULL OR @ReorganizeRate IS NULL
+   OR @StatsFullscanRate IS NULL OR @StatsColumnsFullscanRate IS NULL
+   OR @StatsColumnsFullscanRate <= 0
     THROW 51209, N'Не заданы скорости обслуживания в MaintenanceExecutionConfig.', 1;
 
 SET @WindowEndAt = DATEADD(HOUR, 8, @WindowStartAt);
@@ -143,7 +163,8 @@ FROM dbo.IndexWorklist
 WHERE SessionID = @SessionID
   AND ProposedAction IN ('REBUILD', 'REORGANIZE');
 
-/* Statistics are always FULLSCAN. Rebuild-maintained index stats are omitted. */
+/* Index statistics remain individual tasks. A successful REBUILD later skips
+   the matching task; if REBUILD fails, the statistics task remains eligible. */
 INSERT INTO #Candidates
 (
     TaskOrder, TaskType, ObjectID, IndexID, StatsID,
@@ -154,9 +175,7 @@ SELECT
     3, 'UPDATE_STATS',
     sw.ObjectID, sw.IndexID, sw.StatsID,
     sw.SchemaName, sw.TableName, iw.IndexName, sw.StatsName,
-    CONVERT(DECIMAL(19,2),
-        CASE WHEN sw.IsIndexStatistics = 1 AND iw.SizeMB IS NOT NULL
-             THEN iw.SizeMB ELSE ISNULL(ts.TableSizeMB, 0) END),
+    CONVERT(DECIMAL(19,2), ISNULL(iw.SizeMB, ts.TableSizeMB)),
     @StatsFullscanRate
 FROM dbo.StatsWorklist AS sw
 LEFT JOIN dbo.IndexWorklist AS iw
@@ -166,7 +185,69 @@ LEFT JOIN dbo.IndexWorklist AS iw
 LEFT JOIN #TableSizes AS ts
     ON ts.ObjectID = sw.ObjectID
 WHERE sw.SessionID = @SessionID
-  AND sw.ProposedAction = 'UPDATE';
+  AND sw.ProposedAction = 'UPDATE'
+  AND sw.IsIndexStatistics = 1;
+
+/* A single COLUMNS statement updates every column statistic on the table.
+   Use it only when Stage 1 selected every column statistic for UPDATE; otherwise
+   preserve Stage 1 decisions by creating individual tasks for the selected stats. */
+INSERT INTO #Candidates
+(
+    TaskOrder, TaskType, ObjectID, IndexID, StatsID,
+    SchemaName, TableName, IndexName, StatsName,
+    EstimatedWorkMB, RateMBPerMinute
+)
+SELECT
+    3, 'UPDATE_STATS',
+    sw.ObjectID, NULL, NULL,
+    MAX(sw.SchemaName), MAX(sw.TableName), NULL, NULL,
+    ISNULL(MAX(ts.TableSizeMB), 0),
+    @StatsColumnsFullscanRate
+FROM dbo.StatsWorklist AS sw
+LEFT JOIN #TableSizes AS ts
+    ON ts.ObjectID = sw.ObjectID
+WHERE sw.SessionID = @SessionID
+  AND sw.ProposedAction = 'UPDATE'
+  AND sw.IsIndexStatistics = 0
+  AND NOT EXISTS
+  (
+      SELECT 1
+      FROM dbo.StatsWorklist AS other
+      WHERE other.SessionID = sw.SessionID
+        AND other.ObjectID = sw.ObjectID
+        AND other.IsIndexStatistics = 0
+        AND other.ProposedAction <> 'UPDATE'
+  )
+GROUP BY sw.ObjectID;
+
+/* If UPDATE/SKIP decisions are mixed, update only selected column statistics. */
+INSERT INTO #Candidates
+(
+    TaskOrder, TaskType, ObjectID, IndexID, StatsID,
+    SchemaName, TableName, IndexName, StatsName,
+    EstimatedWorkMB, RateMBPerMinute
+)
+SELECT
+    3, 'UPDATE_STATS',
+    sw.ObjectID, NULL, sw.StatsID,
+    sw.SchemaName, sw.TableName, NULL, sw.StatsName,
+    ISNULL(ts.TableSizeMB, 0),
+    @StatsFullscanRate
+FROM dbo.StatsWorklist AS sw
+LEFT JOIN #TableSizes AS ts
+    ON ts.ObjectID = sw.ObjectID
+WHERE sw.SessionID = @SessionID
+  AND sw.ProposedAction = 'UPDATE'
+  AND sw.IsIndexStatistics = 0
+  AND EXISTS
+  (
+      SELECT 1
+      FROM dbo.StatsWorklist AS other
+      WHERE other.SessionID = sw.SessionID
+        AND other.ObjectID = sw.ObjectID
+        AND other.IsIndexStatistics = 0
+        AND other.ProposedAction <> 'UPDATE'
+  );
 
 IF NOT EXISTS (SELECT 1 FROM #Candidates)
     PRINT N'В Stage 1 нет задач REBUILD, REORGANIZE или UPDATE STATISTICS.';
@@ -194,6 +275,12 @@ CREATE TABLE #TableSummary
                       + @StartupOverheadSeconds END) AS DurationSeconds
     FROM #Candidates AS c
 ),
+RebuildIndexes AS
+(
+    SELECT DISTINCT ObjectID, IndexID
+    FROM #Candidates
+    WHERE TaskType = 'REBUILD'
+),
 PerTable AS
 (
     SELECT
@@ -201,27 +288,22 @@ PerTable AS
         MAX(p.SchemaName) AS SchemaName,
         MAX(p.TableName) AS TableName,
         ISNULL(MAX(ts.TableSizeMB), 0) AS TableSizeMB,
-        /* An index-statistics task paired with REBUILD is fallback work:
-           count neither in the normal-path table weight nor twice with REBUILD.
-           The task remains queued and can execute if REBUILD fails. */
+        /* Index-statistics tasks paired with REBUILD are fallback work:
+           do not include them in the normal-path estimate. */
         SUM
         (
             CASE
                 WHEN p.TaskType = 'UPDATE_STATS'
                  AND p.IndexID IS NOT NULL
-                 AND EXISTS
-                 (
-                     SELECT 1
-                     FROM #Candidates AS rb
-                     WHERE rb.TaskType = 'REBUILD'
-                       AND rb.ObjectID = p.ObjectID
-                       AND rb.IndexID = p.IndexID
-                 )
+                 AND rb.ObjectID IS NOT NULL
                 THEN 0
                 ELSE p.DurationSeconds
             END
         ) AS TotalDuration
     FROM PerTask AS p
+    LEFT JOIN RebuildIndexes AS rb
+        ON rb.ObjectID = p.ObjectID
+       AND rb.IndexID = p.IndexID
     LEFT JOIN #TableSizes AS ts ON ts.ObjectID = p.ObjectID
     GROUP BY p.ObjectID
 )

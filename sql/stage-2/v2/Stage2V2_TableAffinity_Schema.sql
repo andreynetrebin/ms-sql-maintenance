@@ -14,6 +14,12 @@ GO
 
 /* Parallelism policy: table size in MB selects MAXDOP.
    A global MAXDOP budget prevents 8 workers x MAXDOP 8 oversubscription. */
+IF COL_LENGTH(N'dbo.MaintenanceExecutionConfig', N'StatsColumnsFullscanMBPerMinute') IS NULL
+    ALTER TABLE dbo.MaintenanceExecutionConfig ADD
+        StatsColumnsFullscanMBPerMinute DECIMAL(12,2) NOT NULL
+            CONSTRAINT DF_MEC_StatsColumnsFullscanMBPerMinute DEFAULT (500);
+GO
+
 IF COL_LENGTH(N'dbo.MaintenanceExecutionConfig', N'MaxDop1MaxMB') IS NULL
     ALTER TABLE dbo.MaintenanceExecutionConfig ADD
         MaxDop1MaxMB DECIMAL(19,2) NOT NULL
@@ -185,6 +191,37 @@ BEGIN
            (SessionID, Status, MaxDOP)
         INCLUDE (TaskType, TableQueueID);
 END;
+GO
+
+/* Allow one grouped column-statistics task: both StatsID and StatsName are NULL.
+   Individual index-statistics tasks continue to require both values. */
+IF EXISTS
+(
+    SELECT 1
+    FROM sys.check_constraints
+    WHERE parent_object_id = OBJECT_ID(N'dbo.MaintenanceTableTaskQueue')
+      AND name = N'CK_MaintenanceTableTaskQueue_Keys'
+)
+    ALTER TABLE dbo.MaintenanceTableTaskQueue
+        DROP CONSTRAINT CK_MaintenanceTableTaskQueue_Keys;
+GO
+
+ALTER TABLE dbo.MaintenanceTableTaskQueue WITH CHECK
+ADD CONSTRAINT CK_MaintenanceTableTaskQueue_Keys CHECK
+(
+    (TaskType IN ('REBUILD', 'REORGANIZE')
+        AND IndexID IS NOT NULL AND StatsID IS NULL
+        AND IndexName IS NOT NULL)
+    OR
+    (TaskType = 'UPDATE_STATS'
+        AND
+        (
+            (StatsID IS NOT NULL AND StatsName IS NOT NULL)
+            OR
+            (StatsID IS NULL AND StatsName IS NULL AND IndexID IS NULL)
+        )
+    )
+);
 GO
 
 PRINT N'Stage 2 V2 schema installed. Legacy queue and worker were not changed.';
