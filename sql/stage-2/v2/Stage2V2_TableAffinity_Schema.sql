@@ -187,5 +187,36 @@ BEGIN
 END;
 GO
 
+/* Allow one grouped column-statistics task: both StatsID and StatsName are NULL.
+   Individual index-statistics tasks continue to require both values. */
+IF EXISTS
+(
+    SELECT 1
+    FROM sys.check_constraints
+    WHERE parent_object_id = OBJECT_ID(N'dbo.MaintenanceTableTaskQueue')
+      AND name = N'CK_MaintenanceTableTaskQueue_Keys'
+)
+    ALTER TABLE dbo.MaintenanceTableTaskQueue
+        DROP CONSTRAINT CK_MaintenanceTableTaskQueue_Keys;
+GO
+
+ALTER TABLE dbo.MaintenanceTableTaskQueue WITH CHECK
+ADD CONSTRAINT CK_MaintenanceTableTaskQueue_Keys CHECK
+(
+    (TaskType IN ('REBUILD', 'REORGANIZE')
+        AND IndexID IS NOT NULL AND StatsID IS NULL
+        AND IndexName IS NOT NULL)
+    OR
+    (TaskType = 'UPDATE_STATS'
+        AND
+        (
+            (StatsID IS NOT NULL AND StatsName IS NOT NULL)
+            OR
+            (StatsID IS NULL AND StatsName IS NULL AND IndexID IS NULL)
+        )
+    )
+);
+GO
+
 PRINT N'Stage 2 V2 schema installed. Legacy queue and worker were not changed.';
 GO
