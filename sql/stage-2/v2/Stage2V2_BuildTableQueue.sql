@@ -43,37 +43,20 @@ DECLARE
 
 IF @SessionID IS NULL
 BEGIN
-    DECLARE @EligibleSessionCount INT;
+    IF @TargetDatabaseFilter IS NULL
+        THROW 51201, N'Для автоматического выбора SessionID задайте @TargetDatabaseFilter.', 1;
 
-    SELECT @EligibleSessionCount = COUNT(*)
-    FROM dbo.MaintenanceSession AS ms
-    WHERE ms.Status = 2
-      AND ms.ErrorNumber IS NULL
-      AND ms.CompletedAt >= DATEADD(HOUR, -12, SYSDATETIME())
-      AND (@TargetDatabaseFilter IS NULL OR ms.TargetDatabase = @TargetDatabaseFilter)
-      AND NOT EXISTS
-          (SELECT 1 FROM dbo.MaintenanceExecution AS me WHERE me.SessionID = ms.SessionID)
-      AND NOT EXISTS
-          (SELECT 1 FROM dbo.MaintenanceTableQueue AS tq WHERE tq.SessionID = ms.SessionID)
-      AND NOT EXISTS
-          (SELECT 1 FROM dbo.MaintenanceTableTaskQueue AS tt WHERE tt.SessionID = ms.SessionID);
-
-    IF @EligibleSessionCount <> 1
-        THROW 51201, N'Автоматический выбор SessionID невозможен: должна быть ровно одна успешная незапущенная сессия Stage 1 за последние 12 часов. Укажите SessionID явно или устраните неоднозначность.', 1;
-
+    /* Select the latest Stage 1 run for the configured database. If that run
+       failed or is still running, fail closed instead of falling back to an
+       older successful session. */
     SELECT TOP (1) @SessionID = ms.SessionID
     FROM dbo.MaintenanceSession AS ms
-    WHERE ms.Status = 2
-      AND ms.ErrorNumber IS NULL
-      AND ms.CompletedAt >= DATEADD(HOUR, -12, SYSDATETIME())
-      AND (@TargetDatabaseFilter IS NULL OR ms.TargetDatabase = @TargetDatabaseFilter)
-      AND NOT EXISTS
-          (SELECT 1 FROM dbo.MaintenanceExecution AS me WHERE me.SessionID = ms.SessionID)
-      AND NOT EXISTS
-          (SELECT 1 FROM dbo.MaintenanceTableQueue AS tq WHERE tq.SessionID = ms.SessionID)
-      AND NOT EXISTS
-          (SELECT 1 FROM dbo.MaintenanceTableTaskQueue AS tt WHERE tt.SessionID = ms.SessionID)
-    ORDER BY ms.CompletedAt DESC, ms.StartedAt DESC;
+    WHERE ms.TargetDatabase = @TargetDatabaseFilter
+      AND ms.StartedAt >= DATEADD(HOUR, -12, SYSDATETIME())
+    ORDER BY ms.StartedAt DESC, ms.SessionID DESC;
+
+    IF @SessionID IS NULL
+        THROW 51201, N'За последние 12 часов не найдена сессия Stage 1 для указанной базы данных.', 1;
 END;
 
 SELECT
