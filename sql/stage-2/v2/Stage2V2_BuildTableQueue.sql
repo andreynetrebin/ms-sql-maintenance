@@ -73,6 +73,17 @@ IF @Stage1Status <> 2 OR @Stage1ErrorNumber IS NOT NULL
 IF DB_ID(@TargetDatabase) IS NULL
     THROW 51204, N'Целевая база данных недоступна.', 1;
 
+/* Prevent a second V2 execution for the same database while the previous
+   execution is queued, running, or draining active commands. */
+IF EXISTS
+(
+    SELECT 1
+    FROM dbo.MaintenanceExecution
+    WHERE TargetDatabase = @TargetDatabase
+      AND Status IN (0, 1, 4)
+)
+    THROW 51215, N'Для целевой базы уже существует активное исполнение V2.', 1;
+
 IF EXISTS (SELECT 1 FROM dbo.MaintenanceExecution WHERE SessionID = @SessionID)
     THROW 51205, N'Для SessionID уже существует MaintenanceExecution. Повторное построение запрещено.', 1;
 IF EXISTS (SELECT 1 FROM dbo.MaintenanceTableQueue WHERE SessionID = @SessionID)
