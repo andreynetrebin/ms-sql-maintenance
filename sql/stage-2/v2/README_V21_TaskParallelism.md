@@ -45,7 +45,7 @@ DBCC TRACEOFF (7471, -1);
 Run in ForReglament_UT:
 
 1. Stage2V21_TaskParallelism_Index.sql — additive claim index.
-2. Stage2V2_BuildTableQueue.sql — updated table-duration estimate that accounts for task parallelism and the current TF 7471 state.
+2. Stage2V21_BuildTableQueue.sql — updated table-duration estimate that accounts for task parallelism and the current TF 7471 state.
 3. Stage2V21_MaintenanceWorker.sql — creates dbo.usp_MaintenanceWorkerV21.
 4. Stage2V21_RecoverWorker.sql — creates dbo.usp_MaintenanceRecoverWorkerV21.
 
@@ -53,7 +53,7 @@ The existing dbo.usp_MaintenanceWorkerV2, dbo.usp_MaintenanceRecoverWorkerV2, an
 
 ## Running a fresh test
 
-Do not reuse a SessionID that already has MaintenanceExecution or queue rows. Run Stage 1 again to create a fresh session, then build the V2.1 queues with the updated Stage2V2_BuildTableQueue.sql.
+Do not reuse a SessionID that already has MaintenanceExecution or queue rows. Run Stage 1 again to create a fresh session, then build the V2.1 queues with the updated Stage2V21_BuildTableQueue.sql.
 
 Run each worker in a separate SSMS/DBeaver connection:
 
