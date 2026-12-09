@@ -79,7 +79,7 @@ BEGIN
 
         SELECT @ActiveExecutionCount = COUNT(*)
         FROM dbo.MaintenanceExecution AS me
-        WHERE me.Status IN (0, 1)
+        WHERE me.Status IN (0, 1, 4)
           AND (@TargetDatabaseFilter IS NULL OR me.TargetDatabase = @TargetDatabaseFilter);
 
         IF @ActiveExecutionCount <> 1
@@ -87,7 +87,7 @@ BEGIN
 
         SELECT TOP (1) @SessionID = me.SessionID
         FROM dbo.MaintenanceExecution AS me
-        WHERE me.Status IN (0, 1)
+        WHERE me.Status IN (0, 1, 4)
           AND (@TargetDatabaseFilter IS NULL OR me.TargetDatabase = @TargetDatabaseFilter);
     END;
 
