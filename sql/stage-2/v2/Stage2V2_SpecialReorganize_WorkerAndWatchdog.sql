@@ -106,9 +106,10 @@ BEGIN
     IF @AppLockResult < 0
         THROW 51424, N'Для этой execution уже запущен другой специальный REORGANIZE worker.', 1;
 
-    WHILE 1 = 1
-    BEGIN
-        SET @TaskID = NULL;
+    BEGIN TRY
+        WHILE 1 = 1
+        BEGIN
+            SET @TaskID = NULL;
 
         IF SYSDATETIME() >= @StopStartingAt
         BEGIN
@@ -187,7 +188,15 @@ BEGIN
                 WorkerLoginTime = NULL
             WHERE SpecialTaskID = @TaskID AND Status = 1;
         END CATCH;
-    END;
+        END;
+    END TRY
+    BEGIN CATCH
+        EXEC sys.sp_releaseapplock
+            @Resource = @AppLockResource,
+            @LockOwner = 'Session',
+            @DbPrincipal = 'public';
+        THROW;
+    END CATCH;
 
     EXEC sys.sp_releaseapplock
         @Resource = @AppLockResource,
