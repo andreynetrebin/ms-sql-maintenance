@@ -70,7 +70,11 @@ BEGIN
                       WHEN 5 THEN N'_AccumRgTn44629' END;
 
     IF @ExpectedTable IS NULL
-        THROW 51422, N'Для дня старта этого окна специальный REORGANIZE не предусмотрен.', 1;
+    BEGIN
+        IF EXISTS (SELECT 1 FROM dbo.MaintenanceSpecialReorganizeQueue WHERE SessionID = @SessionID)
+            THROW 51422, N'Для дня старта этого окна специальный REORGANIZE не предусмотрен, но очередь не пуста.', 1;
+        RETURN;
+    END;
 
     IF EXISTS
     (
