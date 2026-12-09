@@ -153,19 +153,10 @@ BEGIN
     IF EXISTS (SELECT 1 FROM dbo.MaintenanceSpecialReorganizeQueue WHERE SessionID = @SessionID)
         THROW 51405, N'Специальная очередь для SessionID уже построена.', 1;
 
-    DECLARE @ObjectID INT, @SchemaName SYSNAME;
-    SELECT
-        @ObjectID = t.object_id,
-        @SchemaName = s.name
-    FROM
-        (SELECT @TargetDatabase AS DatabaseName) AS d
-    CROSS JOIN sys.schemas AS s
-    INNER JOIN sys.tables AS t ON t.schema_id = s.schema_id
-    WHERE 1 = 0; -- Object metadata is resolved in target-database dynamic SQL below.
-
     DECLARE @Sql NVARCHAR(MAX);
     SET @Sql = N'
-    INSERT INTO dbo.MaintenanceSpecialReorganizeQueue
+    USE ' + QUOTENAME(@TargetDatabase) + N';
+    INSERT INTO ForReglament_UT.dbo.MaintenanceSpecialReorganizeQueue
     (
         SessionID, TargetDatabase, ObjectID, SchemaName, TableName,
         IndexID, IndexName, PartitionNumber, PageCount, FragmentationPct
@@ -174,13 +165,13 @@ BEGIN
         @pSessionID, @pDatabase, t.object_id, s.name, t.name,
         i.index_id, i.name, ps.partition_number, ps.page_count,
         CONVERT(DECIMAL(9,4), ps.avg_fragmentation_in_percent)
-    FROM ' + QUOTENAME(@TargetDatabase) + N'.sys.tables AS t
-    INNER JOIN ' + QUOTENAME(@TargetDatabase) + N'.sys.schemas AS s
+    FROM sys.tables AS t
+    INNER JOIN sys.schemas AS s
         ON s.schema_id = t.schema_id
-    INNER JOIN ' + QUOTENAME(@TargetDatabase) + N'.sys.indexes AS i
+    INNER JOIN sys.indexes AS i
         ON i.object_id = t.object_id
-    CROSS APPLY ' + QUOTENAME(@TargetDatabase) + N'.sys.dm_db_index_physical_stats
-        (DB_ID(@pDatabase), t.object_id, i.index_id, NULL, ''SAMPLED'') AS ps
+    CROSS APPLY sys.dm_db_index_physical_stats
+        (DB_ID(), t.object_id, i.index_id, NULL, ''SAMPLED'') AS ps
     WHERE t.name = @pTable
       AND i.index_id > 0
       AND i.type IN (1, 2)
