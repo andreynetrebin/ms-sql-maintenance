@@ -15,11 +15,9 @@ USE [ForReglament_UT];
 GO
 
 DECLARE
-    @SessionID UNIQUEIDENTIFIER = NULL, -- REQUIRED: successful Stage 1 SessionID
+    @SessionID UNIQUEIDENTIFIER = NULL, -- NULL = resolve the only recent eligible Stage 1 session
+    @TargetDatabaseFilter SYSNAME = NULL, -- optionally restrict automatic resolution to one database
     @WindowStartAt DATETIME2(0) = SYSDATETIME();
-
-IF @SessionID IS NULL
-    THROW 51201, N'Укажите @SessionID успешной сессии Stage 1.', 1;
 
 DECLARE
     @TargetDatabase SYSNAME,
@@ -41,6 +39,41 @@ DECLARE
     @Dop4MaxMB DECIMAL(19,2),
     @Dop8 TINYINT,
     @DopBudget INT;
+
+IF @SessionID IS NULL
+BEGIN
+    DECLARE @EligibleSessionCount INT;
+
+    SELECT @EligibleSessionCount = COUNT(*)
+    FROM dbo.MaintenanceSession AS ms
+    WHERE ms.Status = 2
+      AND ms.ErrorNumber IS NULL
+      AND ms.CompletedAt >= DATEADD(HOUR, -12, SYSDATETIME())
+      AND (@TargetDatabaseFilter IS NULL OR ms.TargetDatabase = @TargetDatabaseFilter)
+      AND NOT EXISTS
+          (SELECT 1 FROM dbo.MaintenanceExecution AS me WHERE me.SessionID = ms.SessionID)
+      AND NOT EXISTS
+          (SELECT 1 FROM dbo.MaintenanceTableQueue AS tq WHERE tq.SessionID = ms.SessionID)
+      AND NOT EXISTS
+          (SELECT 1 FROM dbo.MaintenanceTableTaskQueue AS tt WHERE tt.SessionID = ms.SessionID);
+
+    IF @EligibleSessionCount <> 1
+        THROW 51201, N'Автоматический выбор SessionID невозможен: должна быть ровно одна успешная незапущенная сессия Stage 1 за последние 12 часов. Укажите SessionID явно или устраните неоднозначность.', 1;
+
+    SELECT TOP (1) @SessionID = ms.SessionID
+    FROM dbo.MaintenanceSession AS ms
+    WHERE ms.Status = 2
+      AND ms.ErrorNumber IS NULL
+      AND ms.CompletedAt >= DATEADD(HOUR, -12, SYSDATETIME())
+      AND (@TargetDatabaseFilter IS NULL OR ms.TargetDatabase = @TargetDatabaseFilter)
+      AND NOT EXISTS
+          (SELECT 1 FROM dbo.MaintenanceExecution AS me WHERE me.SessionID = ms.SessionID)
+      AND NOT EXISTS
+          (SELECT 1 FROM dbo.MaintenanceTableQueue AS tq WHERE tq.SessionID = ms.SessionID)
+      AND NOT EXISTS
+          (SELECT 1 FROM dbo.MaintenanceTableTaskQueue AS tt WHERE tt.SessionID = ms.SessionID)
+    ORDER BY ms.CompletedAt DESC, ms.StartedAt DESC;
+END;
 
 SELECT
     @TargetDatabase = TargetDatabase,
@@ -143,7 +176,8 @@ FROM dbo.IndexWorklist
 WHERE SessionID = @SessionID
   AND ProposedAction IN ('REBUILD', 'REORGANIZE');
 
-/* Statistics are always FULLSCAN. Rebuild-maintained index stats are omitted. */
+/* Index statistics remain individual tasks. A successful REBUILD later skips
+   the matching task; if REBUILD fails, the statistics task remains eligible. */
 INSERT INTO #Candidates
 (
     TaskOrder, TaskType, ObjectID, IndexID, StatsID,
@@ -154,9 +188,7 @@ SELECT
     3, 'UPDATE_STATS',
     sw.ObjectID, sw.IndexID, sw.StatsID,
     sw.SchemaName, sw.TableName, iw.IndexName, sw.StatsName,
-    CONVERT(DECIMAL(19,2),
-        CASE WHEN sw.IsIndexStatistics = 1 AND iw.SizeMB IS NOT NULL
-             THEN iw.SizeMB ELSE ISNULL(ts.TableSizeMB, 0) END),
+    CONVERT(DECIMAL(19,2), ISNULL(iw.SizeMB, ts.TableSizeMB)),
     @StatsFullscanRate
 FROM dbo.StatsWorklist AS sw
 LEFT JOIN dbo.IndexWorklist AS iw
@@ -166,7 +198,29 @@ LEFT JOIN dbo.IndexWorklist AS iw
 LEFT JOIN #TableSizes AS ts
     ON ts.ObjectID = sw.ObjectID
 WHERE sw.SessionID = @SessionID
-  AND sw.ProposedAction = 'UPDATE';
+  AND sw.ProposedAction = 'UPDATE'
+  AND sw.IsIndexStatistics = 1;
+
+/* All column statistics on one table become one COLUMNS task. */
+INSERT INTO #Candidates
+(
+    TaskOrder, TaskType, ObjectID, IndexID, StatsID,
+    SchemaName, TableName, IndexName, StatsName,
+    EstimatedWorkMB, RateMBPerMinute
+)
+SELECT
+    3, 'UPDATE_STATS',
+    sw.ObjectID, NULL, NULL,
+    MAX(sw.SchemaName), MAX(sw.TableName), NULL, NULL,
+    ISNULL(MAX(ts.TableSizeMB), 0),
+    @StatsFullscanRate
+FROM dbo.StatsWorklist AS sw
+LEFT JOIN #TableSizes AS ts
+    ON ts.ObjectID = sw.ObjectID
+WHERE sw.SessionID = @SessionID
+  AND sw.ProposedAction = 'UPDATE'
+  AND sw.IsIndexStatistics = 0
+GROUP BY sw.ObjectID;
 
 IF NOT EXISTS (SELECT 1 FROM #Candidates)
     PRINT N'В Stage 1 нет задач REBUILD, REORGANIZE или UPDATE STATISTICS.';
