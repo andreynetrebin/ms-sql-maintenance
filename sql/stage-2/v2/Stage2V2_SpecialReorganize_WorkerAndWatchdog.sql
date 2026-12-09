@@ -238,8 +238,13 @@ BEGIN
                 FROM sys.dm_exec_sessions
                 WHERE session_id = @SPID;
 
+                /* Fail closed if session identity is unavailable: never pretend
+                   that a running REORGANIZE was cancelled without a verified SPID. */
+                IF @SPID IS NULL OR @LoginTime IS NULL
+                    THROW 51432, N'Watchdog не может безопасно определить SPID специального worker.', 1;
+
                 /* Protect against SPID reuse: only KILL the exact worker session. */
-                IF @SPID IS NOT NULL AND @CurrentLoginTime = @LoginTime
+                IF @CurrentLoginTime = @LoginTime
                    AND EXISTS (SELECT 1 FROM sys.dm_exec_requests WHERE session_id = @SPID)
                 BEGIN
                     SET @KillSql = N'KILL ' + CONVERT(NVARCHAR(10), @SPID) + N';';
