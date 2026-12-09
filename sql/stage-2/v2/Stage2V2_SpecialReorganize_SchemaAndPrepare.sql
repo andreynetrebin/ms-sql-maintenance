@@ -116,10 +116,10 @@ BEGIN
       AND EXISTS
       (
           SELECT 1
-          FROM dbo.MaintenanceSpecialReorganizeRule AS rule
-          WHERE rule.IsActive = 1
-            AND rule.SchemaName = tbl.SchemaName
-            AND rule.TableName = tbl.TableName
+          FROM dbo.MaintenanceSpecialReorganizeRule AS specialRule
+          WHERE specialRule.IsActive = 1
+            AND specialRule.SchemaName = tbl.SchemaName
+            AND specialRule.TableName = tbl.TableName
       );
 
     /* Recalculate table scheduling weights using only still-queued tasks. */
@@ -137,10 +137,10 @@ BEGIN
       AND EXISTS
       (
           SELECT 1
-          FROM dbo.MaintenanceSpecialReorganizeRule AS rule
-          WHERE rule.IsActive = 1
-            AND rule.SchemaName = tbl.SchemaName
-            AND rule.TableName = tbl.TableName
+          FROM dbo.MaintenanceSpecialReorganizeRule AS specialRule
+          WHERE specialRule.IsActive = 1
+            AND specialRule.SchemaName = tbl.SchemaName
+            AND specialRule.TableName = tbl.TableName
       )
       AND tbl.Status = 0;
 
