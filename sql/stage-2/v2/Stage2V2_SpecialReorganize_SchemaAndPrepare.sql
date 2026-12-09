@@ -57,6 +57,10 @@ BEGIN
 END;
 GO
 
+IF COL_LENGTH(N'dbo.MaintenanceSpecialReorganizeQueue', N'WorkerLoginTime') IS NULL
+    ALTER TABLE dbo.MaintenanceSpecialReorganizeQueue ADD WorkerLoginTime DATETIME NULL;
+GO
+
 IF OBJECT_ID(N'dbo.usp_MaintenanceSpecialReorganize_Prepare', N'P') IS NOT NULL
     DROP PROCEDURE dbo.usp_MaintenanceSpecialReorganize_Prepare;
 GO
