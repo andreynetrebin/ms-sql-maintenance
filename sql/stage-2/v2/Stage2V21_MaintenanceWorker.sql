@@ -257,6 +257,8 @@ BEGIN
                 WHERE t.SessionID = @SessionID
                   AND t.Status = 0
                   AND q.Status IN (0, 1)
+                  AND @RunningDop + CONVERT(INT, t.MaxDOP) <= @MaxParallelDopBudget
+                  AND (t.TaskType <> 'REBUILD' OR @RunningRebuilds < @MaxConcurrentRebuild)
                   AND
                   (
                       (
