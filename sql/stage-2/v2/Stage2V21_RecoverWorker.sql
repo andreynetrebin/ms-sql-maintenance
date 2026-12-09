@@ -155,13 +155,26 @@ BEGIN
         FROM dbo.MaintenanceTableTaskQueue
         WHERE SessionID = @SessionID;
 
-        IF @RunningTasks = 0 AND @QueuedTasks = 0
+        IF @RunningTasks = 0
+           AND @QueuedTasks = 0
+           AND NOT EXISTS
+           (
+               SELECT 1
+               FROM dbo.MaintenanceSpecialReorganizeQueue
+               WHERE SessionID = @SessionID
+                 AND Status IN (0, 1)
+           )
         BEGIN
             UPDATE dbo.MaintenanceExecution
             SET Status =
                 CASE WHEN EXISTS
                 (
                     SELECT 1 FROM dbo.MaintenanceTableTaskQueue
+                    WHERE SessionID = @SessionID AND Status = 3
+                )
+                OR EXISTS
+                (
+                    SELECT 1 FROM dbo.MaintenanceSpecialReorganizeQueue
                     WHERE SessionID = @SessionID AND Status = 3
                 )
                 THEN 3 ELSE 2 END,
