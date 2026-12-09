@@ -112,8 +112,8 @@ BEGIN
         THROW 51504, N'WorkerNo превышает WorkersCount.', 1;
     IF DB_ID(@TargetDatabase) IS NULL
         THROW 51505, N'Целевая база данных недоступна.', 1;
-    IF @MaxParallelDopBudget IS NULL OR @MaxParallelDopBudget < 1
-        THROW 51506, N'Некорректен MaxParallelDopBudget.', 1;
+    IF @MaxParallelDopBudget IS NULL OR @MaxParallelDopBudget < 8
+        THROW 51506, N'MaxParallelDopBudget должен быть не меньше 8 для используемых уровней MAXDOP.', 1;
 
     SET @WorkerID = CONVERT(NVARCHAR(36), @SessionID)
                     + N':V21W' + CONVERT(NVARCHAR(10), @WorkerNo);
@@ -204,6 +204,9 @@ BEGIN
                 @MaxParallelDopBudget = MaxParallelDopBudget
             FROM dbo.MaintenanceExecution WITH (UPDLOCK, HOLDLOCK)
             WHERE SessionID = @SessionID;
+
+            IF @MaxParallelDopBudget IS NULL OR @MaxParallelDopBudget < 8
+                THROW 51514, N'MaxParallelDopBudget стал меньше 8; допуск новых задач остановлен.', 1;
 
             SET @Now = SYSDATETIME();
 
