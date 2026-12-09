@@ -33,6 +33,7 @@ BEGIN
         Status TINYINT NOT NULL
             CONSTRAINT DF_MSRQ_Status DEFAULT (0),
         WorkerSPID SMALLINT NULL,
+        WorkerLoginTime DATETIME NULL,
         StartedAt DATETIME2(0) NULL,
         CompletedAt DATETIME2(0) NULL,
         ActualDurationSeconds INT NULL,
@@ -76,7 +77,7 @@ BEGIN
         FROM dbo.MaintenanceExecution AS e
         WHERE e.TargetDatabase = @TargetDatabaseFilter
           AND e.Status IN (0, 1)
-        ORDER BY e.CreatedAt DESC, e.SessionID DESC;
+        ORDER BY e.WindowStartAt DESC, e.SessionID DESC;
     END;
 
     IF @SessionID IS NULL
