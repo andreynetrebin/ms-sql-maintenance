@@ -14,6 +14,12 @@ GO
 
 /* Parallelism policy: table size in MB selects MAXDOP.
    A global MAXDOP budget prevents 8 workers x MAXDOP 8 oversubscription. */
+IF COL_LENGTH(N'dbo.MaintenanceExecutionConfig', N'StatsColumnsFullscanMBPerMinute') IS NULL
+    ALTER TABLE dbo.MaintenanceExecutionConfig ADD
+        StatsColumnsFullscanMBPerMinute DECIMAL(12,2) NOT NULL
+            CONSTRAINT DF_MEC_StatsColumnsFullscanMBPerMinute DEFAULT (500);
+GO
+
 IF COL_LENGTH(N'dbo.MaintenanceExecutionConfig', N'MaxDop1MaxMB') IS NULL
     ALTER TABLE dbo.MaintenanceExecutionConfig ADD
         MaxDop1MaxMB DECIMAL(19,2) NOT NULL
