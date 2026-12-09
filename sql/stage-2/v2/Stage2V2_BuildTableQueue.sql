@@ -188,7 +188,9 @@ WHERE sw.SessionID = @SessionID
   AND sw.ProposedAction = 'UPDATE'
   AND sw.IsIndexStatistics = 1;
 
-/* All column statistics on one table become one COLUMNS task. */
+/* A single COLUMNS statement updates every column statistic on the table.
+   Use it only when Stage 1 selected every column statistic for UPDATE; otherwise
+   preserve Stage 1 decisions by creating individual tasks for the selected stats. */
 INSERT INTO #Candidates
 (
     TaskOrder, TaskType, ObjectID, IndexID, StatsID,
@@ -207,7 +209,45 @@ LEFT JOIN #TableSizes AS ts
 WHERE sw.SessionID = @SessionID
   AND sw.ProposedAction = 'UPDATE'
   AND sw.IsIndexStatistics = 0
+  AND NOT EXISTS
+  (
+      SELECT 1
+      FROM dbo.StatsWorklist AS other
+      WHERE other.SessionID = sw.SessionID
+        AND other.ObjectID = sw.ObjectID
+        AND other.IsIndexStatistics = 0
+        AND other.ProposedAction <> 'UPDATE'
+  )
 GROUP BY sw.ObjectID;
+
+/* If UPDATE/SKIP decisions are mixed, update only selected column statistics. */
+INSERT INTO #Candidates
+(
+    TaskOrder, TaskType, ObjectID, IndexID, StatsID,
+    SchemaName, TableName, IndexName, StatsName,
+    EstimatedWorkMB, RateMBPerMinute
+)
+SELECT
+    3, 'UPDATE_STATS',
+    sw.ObjectID, NULL, sw.StatsID,
+    sw.SchemaName, sw.TableName, NULL, sw.StatsName,
+    ISNULL(ts.TableSizeMB, 0),
+    @StatsFullscanRate
+FROM dbo.StatsWorklist AS sw
+LEFT JOIN #TableSizes AS ts
+    ON ts.ObjectID = sw.ObjectID
+WHERE sw.SessionID = @SessionID
+  AND sw.ProposedAction = 'UPDATE'
+  AND sw.IsIndexStatistics = 0
+  AND EXISTS
+  (
+      SELECT 1
+      FROM dbo.StatsWorklist AS other
+      WHERE other.SessionID = sw.SessionID
+        AND other.ObjectID = sw.ObjectID
+        AND other.IsIndexStatistics = 0
+        AND other.ProposedAction <> 'UPDATE'
+  );
 
 IF NOT EXISTS (SELECT 1 FROM #Candidates)
     PRINT N'В Stage 1 нет задач REBUILD, REORGANIZE или UPDATE STATISTICS.';
