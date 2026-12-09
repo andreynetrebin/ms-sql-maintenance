@@ -113,7 +113,14 @@ BEGIN
     WHERE task.SessionID = @SessionID
       AND task.Status = 0
       AND task.TaskType IN ('REBUILD', 'REORGANIZE')
-      AND tbl.TableName IN (N'_AccumRg44591', N'_AccumRgTn44629');
+      AND EXISTS
+      (
+          SELECT 1
+          FROM dbo.MaintenanceSpecialReorganizeRule AS rule
+          WHERE rule.IsActive = 1
+            AND rule.SchemaName = tbl.SchemaName
+            AND rule.TableName = tbl.TableName
+      );
 
     /* Recalculate table scheduling weights using only still-queued tasks. */
     UPDATE tbl
@@ -127,7 +134,14 @@ BEGIN
           AND task.Status = 0
     ) AS x
     WHERE tbl.SessionID = @SessionID
-      AND tbl.TableName IN (N'_AccumRg44591', N'_AccumRgTn44629')
+      AND EXISTS
+      (
+          SELECT 1
+          FROM dbo.MaintenanceSpecialReorganizeRule AS rule
+          WHERE rule.IsActive = 1
+            AND rule.SchemaName = tbl.SchemaName
+            AND rule.TableName = tbl.TableName
+      )
       AND tbl.Status = 0;
 
     DECLARE @TargetDatabase SYSNAME, @WindowStartAt DATETIME2(0), @Weekday INT;
@@ -141,13 +155,23 @@ BEGIN
     SET @Weekday = ((DATEDIFF(DAY, CONVERT(DATE, '19000101', 112),
                               CONVERT(DATE, @WindowStartAt)) % 7) + 7) % 7;
 
-    DECLARE @SpecialTable SYSNAME;
-    SET @SpecialTable =
-        CASE @Weekday
-            WHEN 4 THEN N'_AccumRg44591'
-            WHEN 5 THEN N'_AccumRgTn44629'
-            ELSE NULL
-        END;
+    DECLARE
+        @SpecialSchema SYSNAME,
+        @SpecialTable SYSNAME,
+        @MinPageCount BIGINT,
+        @MinFragmentationPct DECIMAL(9,4),
+        @MaxFragmentationPct DECIMAL(9,4);
+
+    SELECT TOP (1)
+        @SpecialSchema = SchemaName,
+        @SpecialTable = TableName,
+        @MinPageCount = MinPageCount,
+        @MinFragmentationPct = MinFragmentationPct,
+        @MaxFragmentationPct = MaxFragmentationPct
+    FROM dbo.MaintenanceSpecialReorganizeRule
+    WHERE IsActive = 1
+      AND StartWeekdayOffset = @Weekday
+    ORDER BY SchemaName, TableName;
 
     IF @SpecialTable IS NULL
     BEGIN
@@ -177,7 +201,8 @@ BEGIN
         ON i.object_id = t.object_id
     CROSS APPLY sys.dm_db_index_physical_stats
         (DB_ID(), t.object_id, i.index_id, NULL, ''SAMPLED'') AS ps
-    WHERE t.name = @pTable
+    WHERE s.name = @pSchema
+      AND t.name = @pTable
       AND i.index_id > 0
       AND i.type IN (1, 2)
       AND i.is_disabled = 0
@@ -185,19 +210,25 @@ BEGIN
       AND i.allow_page_locks = 1
       AND ps.alloc_unit_type_desc = ''IN_ROW_DATA''
       AND ps.index_level = 0
-      AND ps.page_count >= 1000
-      AND ps.avg_fragmentation_in_percent >= 15.0
-      AND ps.avg_fragmentation_in_percent <= 30.0;';
+      AND ps.page_count >= @pMinPages
+      AND ps.avg_fragmentation_in_percent >= @pMinFrag
+      AND ps.avg_fragmentation_in_percent <= @pMaxFrag;';
 
     EXEC sys.sp_executesql
         @Sql,
-        N'@pSessionID UNIQUEIDENTIFIER, @pDatabase SYSNAME, @pTable SYSNAME',
+        N'@pSessionID UNIQUEIDENTIFIER, @pDatabase SYSNAME, @pSchema SYSNAME, @pTable SYSNAME,
+          @pMinPages BIGINT, @pMinFrag DECIMAL(9,4), @pMaxFrag DECIMAL(9,4)',
         @pSessionID = @SessionID,
         @pDatabase = @TargetDatabase,
-        @pTable = @SpecialTable;
+        @pSchema = @SpecialSchema,
+        @pTable = @SpecialTable,
+        @pMinPages = @MinPageCount,
+        @pMinFrag = @MinFragmentationPct,
+        @pMaxFrag = @MaxFragmentationPct;
 
     PRINT N'Special REORGANIZE queue prepared for '
-        + QUOTENAME(@SpecialTable) + N'. Only indexes in the 15-30% range and >=1000 pages were selected.';
+        + QUOTENAME(@SpecialSchema) + N'.' + QUOTENAME(@SpecialTable)
+        + N'. Candidate thresholds were read from MaintenanceSpecialReorganizeRule.';
 END;
 GO
 
