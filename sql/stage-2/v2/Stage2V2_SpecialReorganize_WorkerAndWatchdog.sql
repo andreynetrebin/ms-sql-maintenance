@@ -65,9 +65,12 @@ BEGIN
 
     SET @Weekday = ((DATEDIFF(DAY, CONVERT(DATE, '19000101', 112),
                               CONVERT(DATE, @WindowStartAt)) % 7) + 7) % 7;
-    SET @ExpectedTable =
-        CASE @Weekday WHEN 4 THEN N'_AccumRg44591'
-                      WHEN 5 THEN N'_AccumRgTn44629' END;
+
+    SELECT TOP (1) @ExpectedTable = TableName
+    FROM dbo.MaintenanceSpecialReorganizeRule
+    WHERE IsActive = 1
+      AND StartWeekdayOffset = @Weekday
+    ORDER BY SchemaName, TableName;
 
     IF @ExpectedTable IS NULL
     BEGIN
