@@ -116,11 +116,13 @@ BEGIN
         THROW 51506, N'Некорректен MaxParallelDopBudget.', 1;
 
     SET @WorkerID = CONVERT(NVARCHAR(36), @SessionID)
-                    + N':W' + CONVERT(NVARCHAR(10), @WorkerNo);
-    SET @WorkerLockResource = N'MaintenanceWorkerV21:'
+                    + N':V21W' + CONVERT(NVARCHAR(10), @WorkerNo);
+    /* Reuse V2 lock resources so accidental mixed-version workers cannot
+       oversubscribe the global MAXDOP budget or reuse the same worker slot. */
+    SET @WorkerLockResource = N'MaintenanceWorkerV2:'
                     + CONVERT(NVARCHAR(36), @SessionID)
                     + N':' + CONVERT(NVARCHAR(10), @WorkerNo);
-    SET @ClaimLockResource = N'MaintenanceClaimV21:'
+    SET @ClaimLockResource = N'MaintenanceClaimV2:'
                     + CONVERT(NVARCHAR(36), @SessionID);
 
     EXEC @LockResult = sys.sp_getapplock
@@ -257,6 +259,7 @@ BEGIN
                 WHERE t.SessionID = @SessionID
                   AND t.Status = 0
                   AND q.Status IN (0, 1)
+                  AND q.WorkerID IS NULL
                   AND @RunningDop + CONVERT(INT, t.MaxDOP) <= @MaxParallelDopBudget
                   AND (t.TaskType <> 'REBUILD' OR @RunningRebuilds < @MaxConcurrentRebuild)
                   AND
