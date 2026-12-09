@@ -14,21 +14,25 @@ Both tables remain eligible for their regular V2 UPDATE STATISTICS tasks every n
 
 ## Candidate selection
 
-The builder selects only:
+The builder reads the schedule, page threshold, and fragmentation range from `ForReglament_UT.dbo.MaintenanceSpecialReorganizeRule`. The seed configures Friday for `dbo._AccumRg44591` and Saturday for `dbo._AccumRgTn44629`. The builder selects only:
 - rowstore clustered/nonclustered indexes;
 - enabled, non-hypothetical indexes with `ALLOW_PAGE_LOCKS = ON`;
 - leaf-level `IN_ROW_DATA` partitions;
 - at least 1,000 pages;
 - fragmentation from 15% through 30%, inclusive, using SAMPLED physical statistics.
 
+Stage 1 reads the same active configuration and marks these tables' index worklist rows as `SKIP`, preventing ordinary V2 REBUILD/REORGANIZE. It does not filter `StatsWorklist`; index and column statistics continue through regular V2 processing on every night.
+
 Each eligible index partition is a separate queue item. No REBUILD is generated.
 
 ## Installation and execution order
 
-Apply these scripts in `ForReglament_UT` after the ordinary V2 schema and procedures:
+Apply these scripts in the following order:
 
-1. `Stage2V2_SpecialReorganize_SchemaAndPrepare.sql`
-2. `Stage2V2_SpecialReorganize_WorkerAndWatchdog.sql`
+1. `sql/config/MaintenanceSpecialReorganizeRule_Seed.sql` in `ForReglament_UT`. It creates and seeds the schedule/configuration table.
+2. Updated Stage 1 script (`Stage1_MaintenanceWorklists_UT-PreProd.sql` or `Stage1_MaintenanceWorklists_UT-PreProd_force_rebuild.sql`) in the target database. Both variants now mark special-table index actions as SKIP while continuing to populate their statistics normally.
+3. `Stage2V2_SpecialReorganize_SchemaAndPrepare.sql` in `ForReglament_UT`.
+4. `Stage2V2_SpecialReorganize_WorkerAndWatchdog.sql` in `ForReglament_UT`.
 
 For each maintenance execution, after `Stage2V2_BuildTableQueue.sql` and before starting any standard or special workers, run:
 
@@ -73,4 +77,4 @@ The watchdog must have permission to inspect `sys.dm_exec_sessions` / `sys.dm_ex
 - Special work is intentionally outside `MaxParallelDopBudget` and `MaxConcurrentRebuild`.
 - The watchdog is mandatory; do not run the special worker without it.
 - This is a static implementation. It has not yet been executed against SQL Server 2014. Validate installation, SAMPLED DMV access, SQL Agent permissions, cancellation/rollback behavior, and the final maintenance status on UT-PreProd before production use.
-- The current implementation removes standard index operations at the V2 queue-preparation stage. The Stage 1 source worklists are not yet filtered at source; that is a remaining follow-up if the requirement is that those rows must also be absent from Stage 1 reports.
+- Stage 1 source worklists now explicitly mark special-table index rows as `SKIP`. Statistics are deliberately retained.
