@@ -1,9 +1,9 @@
 /*
-    STAGE 2 V2.1 — BUILD TASK-PARALLEL QUEUE
+    STAGE 2 V2 — BUILD TABLE-AFFINITY QUEUE
     SQL Server 2014 / Standard Edition
     Service database: ForReglament_UT
 
-    One table = one parent queue item; independent UPDATE_STATS tasks may run concurrently.
+    One table = one queue item = one worker owner.
     Operations execute in phases: REBUILD -> REORGANIZE -> UPDATE_STATS.
     All statistics updates use FULLSCAN.
     This script only builds the queue; it does not execute maintenance.
@@ -39,8 +39,7 @@ DECLARE
     @Dop2MaxMB DECIMAL(19,2),
     @Dop4MaxMB DECIMAL(19,2),
     @Dop8 TINYINT,
-    @DopBudget INT,
-    @ParallelStatsSameTable BIT = 0;
+    @DopBudget INT;
 
 IF @SessionID IS NULL
 BEGIN
@@ -111,28 +110,6 @@ WHERE ConfigID = 1;
 
 IF @WorkersCount IS NULL OR @DopBudget IS NULL
     THROW 51208, N'Не найдена или не обновлена конфигурация Stage 2 V2. Сначала примените миграцию схемы.', 1;
-
-/* SQL Server 2014 needs global TF 7471 for concurrent UPDATE STATISTICS
-   on different statistics of the same table. */
-CREATE TABLE #TraceStatus
-(
-    TraceFlag INT,
-    Status INT,
-    [Global] INT,
-    [Session] INT
-);
-
-INSERT INTO #TraceStatus
-EXEC (N'DBCC TRACESTATUS (7471, -1) WITH NO_INFOMSGS;');
-
-SELECT @ParallelStatsSameTable =
-    CASE WHEN EXISTS
-    (
-        SELECT 1
-        FROM #TraceStatus
-        WHERE TraceFlag = 7471 AND Status = 1 AND [Global] = 1
-    )
-    THEN 1 ELSE 0 END;
 IF @RebuildRate IS NULL OR @ReorganizeRate IS NULL
    OR @StatsFullscanRate IS NULL OR @StatsColumnsFullscanRate IS NULL
    OR @StatsColumnsFullscanRate <= 0
@@ -315,13 +292,15 @@ RebuildIndexes AS
     FROM #Candidates
     WHERE TaskType = 'REBUILD'
 ),
-PerTableRaw AS
+PerTable AS
 (
     SELECT
         p.ObjectID,
         MAX(p.SchemaName) AS SchemaName,
         MAX(p.TableName) AS TableName,
         ISNULL(MAX(ts.TableSizeMB), 0) AS TableSizeMB,
+        /* Index-statistics tasks paired with REBUILD are fallback work:
+           do not include them in the normal-path estimate. */
         SUM
         (
             CASE
@@ -329,98 +308,30 @@ PerTableRaw AS
                  AND p.IndexID IS NOT NULL
                  AND rb.ObjectID IS NOT NULL
                 THEN 0
-                WHEN p.TaskType <> 'UPDATE_STATS'
-                THEN p.DurationSeconds
-                ELSE 0
+                ELSE p.DurationSeconds
             END
-        ) AS SequentialDuration,
-        SUM
-        (
-            CASE
-                WHEN p.TaskType = 'UPDATE_STATS'
-                 AND NOT (p.IndexID IS NOT NULL AND rb.ObjectID IS NOT NULL)
-                THEN p.DurationSeconds
-                ELSE 0
-            END
-        ) AS StatsTotalDuration,
-        MAX
-        (
-            CASE
-                WHEN p.TaskType = 'UPDATE_STATS'
-                 AND NOT (p.IndexID IS NOT NULL AND rb.ObjectID IS NOT NULL)
-                THEN p.DurationSeconds
-                ELSE 0
-            END
-        ) AS StatsMaxDuration
+        ) AS TotalDuration
     FROM PerTask AS p
     LEFT JOIN RebuildIndexes AS rb
         ON rb.ObjectID = p.ObjectID
        AND rb.IndexID = p.IndexID
     LEFT JOIN #TableSizes AS ts ON ts.ObjectID = p.ObjectID
     GROUP BY p.ObjectID
-),
-PerTable AS
-(
-    SELECT
-        r.ObjectID,
-        r.SchemaName,
-        r.TableName,
-        r.TableSizeMB,
-        CASE
-            WHEN r.TableSizeMB <= @Dop1MaxMB THEN 1
-            WHEN r.TableSizeMB <= @Dop2MaxMB THEN 2
-            WHEN r.TableSizeMB <= @Dop4MaxMB THEN 4
-            ELSE @Dop8
-        END AS TableDOP,
-        r.SequentialDuration,
-        r.StatsMaxDuration,
-        r.StatsTotalDuration,
-        CASE
-            WHEN @ParallelStatsSameTable = 0 THEN 1
-            WHEN @DopBudget / CASE
-                WHEN r.TableSizeMB <= @Dop1MaxMB THEN 1
-                WHEN r.TableSizeMB <= @Dop2MaxMB THEN 2
-                WHEN r.TableSizeMB <= @Dop4MaxMB THEN 4
-                ELSE @Dop8
-            END < @WorkersCount
-            THEN CASE
-                WHEN @DopBudget / CASE
-                    WHEN r.TableSizeMB <= @Dop1MaxMB THEN 1
-                    WHEN r.TableSizeMB <= @Dop2MaxMB THEN 2
-                    WHEN r.TableSizeMB <= @Dop4MaxMB THEN 4
-                    ELSE @Dop8
-                END < 1 THEN 1
-                ELSE @DopBudget / CASE
-                    WHEN r.TableSizeMB <= @Dop1MaxMB THEN 1
-                    WHEN r.TableSizeMB <= @Dop2MaxMB THEN 2
-                    WHEN r.TableSizeMB <= @Dop4MaxMB THEN 4
-                    ELSE @Dop8
-                END
-            END
-            ELSE @WorkersCount
-        END AS StatsConcurrency
-    FROM PerTableRaw AS r
 )
 INSERT INTO #TableSummary
 (
     ObjectID, SchemaName, TableName, TableSizeMB, MaxDOP, EstimatedDurationSeconds
 )
 SELECT
-    ObjectID, SchemaName, TableName, TableSizeMB, TableDOP,
+    ObjectID, SchemaName, TableName, TableSizeMB,
     CASE
-        WHEN SequentialDuration
-             + CASE WHEN StatsMaxDuration >= CEILING(StatsTotalDuration * 1.0 / NULLIF(StatsConcurrency, 0))
-                    THEN StatsMaxDuration
-                    ELSE CEILING(StatsTotalDuration * 1.0 / NULLIF(StatsConcurrency, 0))
-               END > 2147483647
-        THEN 2147483647
-        ELSE CONVERT(INT,
-            SequentialDuration
-            + CASE WHEN StatsMaxDuration >= CEILING(StatsTotalDuration * 1.0 / NULLIF(StatsConcurrency, 0))
-                   THEN StatsMaxDuration
-                   ELSE CEILING(StatsTotalDuration * 1.0 / NULLIF(StatsConcurrency, 0))
-              END)
-    END
+        WHEN TableSizeMB <= @Dop1MaxMB THEN 1
+        WHEN TableSizeMB <= @Dop2MaxMB THEN 2
+        WHEN TableSizeMB <= @Dop4MaxMB THEN 4
+        ELSE @Dop8
+    END,
+    CASE WHEN TotalDuration > 2147483647 THEN 2147483647
+         ELSE CONVERT(INT, TotalDuration) END
 FROM PerTable;
 
 /* Persist the execution snapshot and all table/task queue rows atomically. */
@@ -524,8 +435,5 @@ FROM dbo.MaintenanceTableQueue
 WHERE SessionID = @SessionID
 ORDER BY EstimatedDurationSeconds DESC, TableQueueID;
 
-PRINT CASE WHEN @ParallelStatsSameTable = 1
-    THEN N'Stage 2 V2.1 queue built: TF 7471 enabled; same-table UPDATE_STATS parallelism is available. No maintenance commands were executed.'
-    ELSE N'Stage 2 V2.1 queue built: TF 7471 disabled; same-table UPDATE_STATS estimate is serial. No maintenance commands were executed.'
-END;
+PRINT N'Stage 2 V2 table-affinity queue built. No maintenance commands were executed.';
 GO
