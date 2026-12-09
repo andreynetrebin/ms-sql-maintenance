@@ -6,6 +6,7 @@
     One worker owns one table at a time.
     Operations for a table are sequential: REBUILD -> REORGANIZE -> UPDATE_STATS.
     A global MAXDOP budget and MaxConcurrentRebuild are enforced at task start.
+    The MAXDOP budget is reread from MaintenanceExecution before every admission.
     Running commands are never killed when the maintenance window closes.
 */
 SET NOCOUNT ON;
@@ -115,6 +116,33 @@ BEGIN
         THROW 51308, N'Worker с таким номером уже запущен для этой сессии.', 1;
 
     PRINT N'Stage 2 V2 worker started: ' + @WorkerID;
+
+    /* Never silently resume a table after a lost connection. A task may have
+       completed in SQL Server while its completion status was not persisted.
+       Resolve such ownership explicitly with Stage2V2_RecoverWorker.sql. */
+    IF EXISTS
+    (
+        SELECT 1
+        FROM dbo.MaintenanceTableQueue
+        WHERE SessionID = @SessionID
+          AND Status = 1
+          AND WorkerID = @WorkerID
+    )
+    OR EXISTS
+    (
+        SELECT 1
+        FROM dbo.MaintenanceTableTaskQueue
+        WHERE SessionID = @SessionID
+          AND Status = 1
+          AND WorkerID = @WorkerID
+    )
+    BEGIN
+        EXEC sys.sp_releaseapplock
+            @Resource = @WorkerLockResource,
+            @LockOwner = 'Session',
+            @DbPrincipal = 'public';
+        THROW 51315, N'Обнаружена незавершённая работа этого worker. Сначала выполните ручное восстановление через Stage2V2_RecoverWorker.sql.', 1;
+    END;
 
     BEGIN TRY
         WHILE 1 = 1
@@ -403,6 +431,18 @@ BEGIN
 
             IF @LockResult < 0
                 THROW 51311, N'Не удалось получить блокировку проверки параллелизма.', 1;
+
+            /* Read the current budget while holding the same transaction-scoped
+               application lock used by every worker for admission. Updating
+               MaintenanceExecution.MaxParallelDopBudget therefore affects the
+               next admission check without restarting workers. A budget decrease
+               does not interrupt tasks that are already running. */
+            SELECT @MaxParallelDopBudget = MaxParallelDopBudget
+            FROM dbo.MaintenanceExecution
+            WHERE SessionID = @SessionID;
+
+            IF @MaxParallelDopBudget IS NULL OR @MaxParallelDopBudget < 1
+                THROW 51316, N'Некорректен текущий MaxParallelDopBudget в MaintenanceExecution.', 1;
 
             SELECT
                 @RunningDop = ISNULL(SUM(CONVERT(INT, MaxDOP)), 0),

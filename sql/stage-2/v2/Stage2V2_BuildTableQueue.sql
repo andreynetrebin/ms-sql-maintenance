@@ -201,7 +201,26 @@ PerTable AS
         MAX(p.SchemaName) AS SchemaName,
         MAX(p.TableName) AS TableName,
         ISNULL(MAX(ts.TableSizeMB), 0) AS TableSizeMB,
-        SUM(p.DurationSeconds) AS TotalDuration
+        /* An index-statistics task paired with REBUILD is fallback work:
+           count neither in the normal-path table weight nor twice with REBUILD.
+           The task remains queued and can execute if REBUILD fails. */
+        SUM
+        (
+            CASE
+                WHEN p.TaskType = 'UPDATE_STATS'
+                 AND p.IndexID IS NOT NULL
+                 AND EXISTS
+                 (
+                     SELECT 1
+                     FROM #Candidates AS rb
+                     WHERE rb.TaskType = 'REBUILD'
+                       AND rb.ObjectID = p.ObjectID
+                       AND rb.IndexID = p.IndexID
+                 )
+                THEN 0
+                ELSE p.DurationSeconds
+            END
+        ) AS TotalDuration
     FROM PerTask AS p
     LEFT JOIN #TableSizes AS ts ON ts.ObjectID = p.ObjectID
     GROUP BY p.ObjectID
