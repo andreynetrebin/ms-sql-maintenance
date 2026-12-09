@@ -254,6 +254,10 @@ GO
 USE [UT-PreProd];
 GO
 
+IF OBJECT_ID(N'ForReglament_UT.dbo.MaintenanceSpecialReorganizeRule', N'U') IS NULL
+    THROW 50005, N'Не найдена конфигурация MaintenanceSpecialReorganizeRule. Сначала примените sql/config/MaintenanceSpecialReorganizeRule_Seed.sql.', 1;
+GO
+
 DECLARE
     @SessionID UNIQUEIDENTIFIER = NEWID(),
     @StartedAt DATETIME2(0) = SYSDATETIME(),
@@ -363,6 +367,7 @@ BEGIN TRY
         i.is_hypothetical,
         CASE
             WHEN i.is_disabled = 1 OR i.is_hypothetical = 1 THEN 'SKIP'
+            WHEN sr.TableName IS NOT NULL THEN 'SKIP'
             /* Для таблиц из конфигурационного списка порог REBUILD строго > 15%;
                ограничение минимального размера 1000 страниц не применяется. */
             WHEN fr.TableName IS NOT NULL AND p.AvgFragmentation > 15.0
@@ -377,6 +382,8 @@ BEGIN TRY
         CASE
             WHEN i.is_disabled = 1 THEN N'Индекс отключён'
             WHEN i.is_hypothetical = 1 THEN N'Гипотетический индекс'
+            WHEN sr.TableName IS NOT NULL
+                THEN N'Таблица зарезервирована для специального REORGANIZE; стандартные REBUILD/REORGANIZE запрещены'
             WHEN fr.TableName IS NOT NULL AND p.AvgFragmentation > 15.0
                 THEN N'Таблица в конфигурационном списке принудительного REBUILD: фрагментация строго выше 15%'
             WHEN fr.TableName IS NOT NULL AND p.object_id IS NULL
@@ -399,6 +406,10 @@ BEGIN TRY
     LEFT JOIN #ObjectRows AS r ON r.object_id = i.object_id
     LEFT JOIN #IndexPhysical AS p
         ON p.object_id = i.object_id AND p.index_id = i.index_id
+    LEFT JOIN [ForReglament_UT].dbo.MaintenanceSpecialReorganizeRule AS sr
+        ON sr.SchemaName = s.name
+       AND sr.TableName = t.name
+       AND sr.IsActive = 1
     LEFT JOIN [ForReglament_UT].dbo.TableListForForceRebuild AS fr
         ON fr.SchemaName = s.name
        AND fr.TableName = t.name
