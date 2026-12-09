@@ -182,6 +182,7 @@ BEGIN
       AND i.type IN (1, 2)
       AND i.is_disabled = 0
       AND i.is_hypothetical = 0
+      AND i.allow_page_locks = 1
       AND ps.alloc_unit_type_desc = ''IN_ROW_DATA''
       AND ps.index_level = 0
       AND ps.page_count >= 1000
