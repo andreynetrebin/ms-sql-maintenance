@@ -39,7 +39,9 @@ BEGIN
         @StartedAt DATETIME2(0),
         @CompletedAt DATETIME2(0),
         @ErrorNumber INT,
-        @ErrorMessage NVARCHAR(4000);
+        @ErrorMessage NVARCHAR(4000),
+        @AppLockResult INT,
+        @AppLockResource NVARCHAR(255);
 
     IF @SessionID IS NULL
     BEGIN
@@ -87,6 +89,22 @@ BEGIN
           AND TableName <> @ExpectedTable
     )
         THROW 51423, N'Специальная очередь содержит таблицу, не соответствующую дню старта окна.', 1;
+
+    /* A special queue is processed by exactly one worker per execution.
+       Session-owned application lock is released automatically if the Agent
+       connection is terminated (including by the watchdog). */
+    SET @AppLockResource = N'MaintenanceSpecialReorganizeWorker:'
+        + CONVERT(NVARCHAR(36), @SessionID);
+
+    EXEC @AppLockResult = sys.sp_getapplock
+        @Resource = @AppLockResource,
+        @LockMode = 'Exclusive',
+        @LockOwner = 'Session',
+        @LockTimeout = 0,
+        @DbPrincipal = 'public';
+
+    IF @AppLockResult < 0
+        THROW 51424, N'Для этой execution уже запущен другой специальный REORGANIZE worker.', 1;
 
     WHILE 1 = 1
     BEGIN
@@ -170,6 +188,11 @@ BEGIN
             WHERE SpecialTaskID = @TaskID AND Status = 1;
         END CATCH;
     END;
+
+    EXEC sys.sp_releaseapplock
+        @Resource = @AppLockResource,
+        @LockOwner = 'Session',
+        @DbPrincipal = 'public';
 END;
 GO
 
