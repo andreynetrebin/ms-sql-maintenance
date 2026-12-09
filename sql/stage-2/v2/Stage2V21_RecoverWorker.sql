@@ -42,7 +42,7 @@ BEGIN
         THROW 51601, N'Укажите корректные @SessionID и @WorkerNo.', 1;
 
     SET @WorkerID = CONVERT(NVARCHAR(36), @SessionID)
-                    + N':W' + CONVERT(NVARCHAR(10), @WorkerNo);
+                    + N':V21W' + CONVERT(NVARCHAR(10), @WorkerNo);
 
     BEGIN TRY
         BEGIN TRANSACTION;
