@@ -64,7 +64,31 @@ BEGIN
         @ErrorNumber INT,
         @ErrorMessage NVARCHAR(4000),
         @TableErrorCount INT,
-        @TableSkippedCount INT;
+        @TableSkippedCount INT,
+        @ParallelStatsSameTable BIT = 0;
+
+    /* TF 7471 is required by SQL Server 2014 to update different statistics
+       on the same table concurrently. Without it, safely serialize stats
+       tasks per table while still allowing different tables to run in parallel. */
+    CREATE TABLE #TraceStatus
+    (
+        TraceFlag INT,
+        Status INT,
+        [Global] INT,
+        [Session] INT
+    );
+
+    INSERT INTO #TraceStatus
+    EXEC (N'DBCC TRACESTATUS (7471, -1) WITH NO_INFOMSGS;');
+
+    SELECT @ParallelStatsSameTable =
+        CASE WHEN EXISTS
+        (
+            SELECT 1
+            FROM #TraceStatus
+            WHERE TraceFlag = 7471 AND Status = 1 AND [Global] = 1
+        )
+        THEN 1 ELSE 0 END;
 
     IF @SessionID IS NULL OR @WorkerNo IS NULL OR @WorkerNo < 1
         THROW 51501, N'Укажите корректные @SessionID и @WorkerNo.', 1;
@@ -126,6 +150,11 @@ BEGIN
     END;
 
     PRINT N'Stage 2 V2.1 worker started: ' + @WorkerID;
+
+    IF @ParallelStatsSameTable = 1
+        PRINT N'TF 7471 is enabled globally: parallel UPDATE_STATS within one table is allowed.';
+    ELSE
+        PRINT N'TF 7471 is not enabled globally: UPDATE_STATS within one table will be serialized.';
 
     BEGIN TRY
         WHILE 1 = 1
@@ -258,6 +287,18 @@ BEGIN
                               WHERE earlier.TableQueueID = t.TableQueueID
                                 AND earlier.TaskOrder < 3
                                 AND earlier.Status IN (0, 1)
+                          )
+                          AND
+                          (
+                              @ParallelStatsSameTable = 1
+                              OR NOT EXISTS
+                              (
+                                  SELECT 1
+                                  FROM dbo.MaintenanceTableTaskQueue AS active_stats
+                                  WHERE active_stats.TableQueueID = t.TableQueueID
+                                    AND active_stats.TaskOrder = 3
+                                    AND active_stats.Status = 1
+                              )
                           )
                       )
                   )
