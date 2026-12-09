@@ -151,6 +151,22 @@ BEGIN
         THROW 51508, N'У этого worker уже есть незавершённая задача. Сначала выполните ручное восстановление V2.1.', 1;
     END;
 
+    IF EXISTS
+    (
+        SELECT 1
+        FROM dbo.MaintenanceTableQueue
+        WHERE SessionID = @SessionID
+          AND Status = 1
+          AND WorkerID IS NOT NULL
+    )
+    BEGIN
+        EXEC sys.sp_releaseapplock
+            @Resource = @WorkerLockResource,
+            @LockOwner = 'Session',
+            @DbPrincipal = 'public';
+        THROW 51513, N'Обнаружен владелец таблицы от старого V2 Worker. Не смешивайте V2 и V2.1 в одном исполнении.', 1;
+    END;
+
     PRINT N'Stage 2 V2.1 worker started: ' + @WorkerID;
 
     IF @ParallelStatsSameTable = 1
