@@ -1,0 +1,280 @@
+/*
+    SPECIAL TABLE REORGANIZE — worker and watchdog
+    SQL Server 2014 / Standard Edition.
+
+    Run the worker and watchdog as two independent SQL Agent jobs, in parallel.
+    The watchdog is required: REORGANIZE is synchronous and has no native
+    statement timeout. It cancels the worker SPID at StopStartingAt.
+    Requires permissions to read sys.dm_exec_sessions/requests and KILL sessions.
+*/
+SET NOCOUNT ON;
+SET XACT_ABORT ON;
+GO
+USE [ForReglament_UT];
+GO
+
+IF OBJECT_ID(N'dbo.usp_MaintenanceSpecialReorganize_Worker', N'P') IS NOT NULL
+    DROP PROCEDURE dbo.usp_MaintenanceSpecialReorganize_Worker;
+GO
+CREATE PROCEDURE dbo.usp_MaintenanceSpecialReorganize_Worker
+    @SessionID UNIQUEIDENTIFIER = NULL,
+    @TargetDatabaseFilter SYSNAME = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+
+    DECLARE
+        @TargetDatabase SYSNAME,
+        @WindowStartAt DATETIME2(0),
+        @StopStartingAt DATETIME2(0),
+        @Weekday INT,
+        @ExpectedTable SYSNAME,
+        @TaskID BIGINT,
+        @SchemaName SYSNAME,
+        @TableName SYSNAME,
+        @IndexName SYSNAME,
+        @PartitionNumber INT,
+        @Sql NVARCHAR(MAX),
+        @StartedAt DATETIME2(0),
+        @CompletedAt DATETIME2(0),
+        @ErrorNumber INT,
+        @ErrorMessage NVARCHAR(4000);
+
+    IF @SessionID IS NULL
+    BEGIN
+        IF @TargetDatabaseFilter IS NULL
+            THROW 51420, N'Задайте @TargetDatabaseFilter для автоматического определения SessionID.', 1;
+
+        SELECT TOP (1) @SessionID = SessionID
+        FROM dbo.MaintenanceExecution
+        WHERE TargetDatabase = @TargetDatabaseFilter
+          AND Status IN (0, 1, 4)
+        ORDER BY WindowStartAt DESC, SessionID DESC;
+    END;
+
+    SELECT
+        @TargetDatabase = TargetDatabase,
+        @WindowStartAt = WindowStartAt,
+        @StopStartingAt = StopStartingAt
+    FROM dbo.MaintenanceExecution
+    WHERE SessionID = @SessionID;
+
+    IF @TargetDatabase IS NULL
+        THROW 51421, N'Не найдена V2 execution для специального worker.', 1;
+
+    SET @Weekday = ((DATEDIFF(DAY, CONVERT(DATE, '19000101', 112),
+                              CONVERT(DATE, @WindowStartAt)) % 7) + 7) % 7;
+    SET @ExpectedTable =
+        CASE @Weekday WHEN 4 THEN N'_AccumRg44591'
+                      WHEN 5 THEN N'_AccumRgTn44629' END;
+
+    IF @ExpectedTable IS NULL
+        THROW 51422, N'Для дня старта этого окна специальный REORGANIZE не предусмотрен.', 1;
+
+    IF EXISTS
+    (
+        SELECT 1
+        FROM dbo.MaintenanceSpecialReorganizeQueue
+        WHERE SessionID = @SessionID
+          AND TableName <> @ExpectedTable
+    )
+        THROW 51423, N'Специальная очередь содержит таблицу, не соответствующую дню старта окна.', 1;
+
+    WHILE 1 = 1
+    BEGIN
+        SET @TaskID = NULL;
+
+        IF SYSDATETIME() >= @StopStartingAt
+        BEGIN
+            UPDATE dbo.MaintenanceSpecialReorganizeQueue
+            SET Status = 4,
+                CompletedAt = SYSDATETIME(),
+                SkipReason = N'Не запущено: достигнут StopStartingAt'
+            WHERE SessionID = @SessionID AND Status = 0;
+            BREAK;
+        END;
+
+        ;WITH NextTask AS
+        (
+            SELECT TOP (1) *
+            FROM dbo.MaintenanceSpecialReorganizeQueue WITH (UPDLOCK, READPAST, ROWLOCK)
+            WHERE SessionID = @SessionID AND Status = 0
+            ORDER BY PageCount DESC, SpecialTaskID
+        )
+        UPDATE NextTask
+        SET Status = 1,
+            WorkerSPID = @@SPID,
+            WorkerLoginTime = (SELECT login_time FROM sys.dm_exec_sessions WHERE session_id = @@SPID),
+            StartedAt = SYSDATETIME(),
+            CompletedAt = NULL,
+            ActualDurationSeconds = NULL,
+            ErrorNumber = NULL,
+            ErrorMessage = NULL,
+            SkipReason = NULL;
+
+        SELECT TOP (1)
+            @TaskID = SpecialTaskID,
+            @SchemaName = SchemaName,
+            @TableName = TableName,
+            @IndexName = IndexName,
+            @PartitionNumber = PartitionNumber,
+            @StartedAt = StartedAt
+        FROM dbo.MaintenanceSpecialReorganizeQueue
+        WHERE SessionID = @SessionID
+          AND Status = 1
+          AND WorkerSPID = @@SPID
+        ORDER BY StartedAt DESC, SpecialTaskID DESC;
+
+        IF @TaskID IS NULL
+            BREAK;
+
+        BEGIN TRY
+            SET @Sql = N'ALTER INDEX ' + QUOTENAME(@IndexName)
+                + N' ON ' + QUOTENAME(@TargetDatabase) + N'.'
+                + QUOTENAME(@SchemaName) + N'.' + QUOTENAME(@TableName)
+                + N' REORGANIZE PARTITION = '
+                + CONVERT(NVARCHAR(12), @PartitionNumber) + N';';
+
+            EXEC sys.sp_executesql @Sql;
+
+            SET @CompletedAt = SYSDATETIME();
+            UPDATE dbo.MaintenanceSpecialReorganizeQueue
+            SET Status = 2,
+                CompletedAt = @CompletedAt,
+                ActualDurationSeconds = DATEDIFF(SECOND, @StartedAt, @CompletedAt),
+                WorkerSPID = NULL,
+                WorkerLoginTime = NULL
+            WHERE SpecialTaskID = @TaskID AND Status = 1;
+        END TRY
+        BEGIN CATCH
+            SET @CompletedAt = SYSDATETIME();
+            SET @ErrorNumber = ERROR_NUMBER();
+            SET @ErrorMessage = ERROR_MESSAGE();
+
+            UPDATE dbo.MaintenanceSpecialReorganizeQueue
+            SET Status = 3,
+                CompletedAt = @CompletedAt,
+                ActualDurationSeconds = DATEDIFF(SECOND, @StartedAt, @CompletedAt),
+                ErrorNumber = @ErrorNumber,
+                ErrorMessage = @ErrorMessage,
+                WorkerSPID = NULL,
+                WorkerLoginTime = NULL
+            WHERE SpecialTaskID = @TaskID AND Status = 1;
+        END CATCH;
+    END;
+END;
+GO
+
+IF OBJECT_ID(N'dbo.usp_MaintenanceSpecialReorganize_Watchdog', N'P') IS NOT NULL
+    DROP PROCEDURE dbo.usp_MaintenanceSpecialReorganize_Watchdog;
+GO
+CREATE PROCEDURE dbo.usp_MaintenanceSpecialReorganize_Watchdog
+    @SessionID UNIQUEIDENTIFIER = NULL,
+    @TargetDatabaseFilter SYSNAME = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+
+    DECLARE
+        @StopStartingAt DATETIME2(0),
+        @TaskID BIGINT,
+        @SPID SMALLINT,
+        @LoginTime DATETIME,
+        @CurrentLoginTime DATETIME,
+        @KillSql NVARCHAR(50),
+        @HasRows INT,
+        @ActiveCount INT;
+
+    IF @SessionID IS NULL
+    BEGIN
+        IF @TargetDatabaseFilter IS NULL
+            THROW 51430, N'Задайте @TargetDatabaseFilter для автоматического определения SessionID.', 1;
+
+        SELECT TOP (1) @SessionID = SessionID
+        FROM dbo.MaintenanceExecution
+        WHERE TargetDatabase = @TargetDatabaseFilter
+          AND Status IN (0, 1, 4)
+        ORDER BY WindowStartAt DESC, SessionID DESC;
+    END;
+
+    SELECT @StopStartingAt = StopStartingAt
+    FROM dbo.MaintenanceExecution
+    WHERE SessionID = @SessionID;
+
+    IF @StopStartingAt IS NULL
+        THROW 51431, N'Не найдена V2 execution для watchdog.', 1;
+
+    WHILE 1 = 1
+    BEGIN
+        SELECT
+            @HasRows = COUNT(*),
+            @ActiveCount = SUM(CASE WHEN Status = 1 THEN 1 ELSE 0 END)
+        FROM dbo.MaintenanceSpecialReorganizeQueue
+        WHERE SessionID = @SessionID;
+
+        SET @HasRows = ISNULL(@HasRows, 0);
+        SET @ActiveCount = ISNULL(@ActiveCount, 0);
+
+        IF @HasRows = 0 OR (@ActiveCount = 0 AND NOT EXISTS
+            (SELECT 1 FROM dbo.MaintenanceSpecialReorganizeQueue
+             WHERE SessionID = @SessionID AND Status = 0))
+            BREAK;
+
+        IF SYSDATETIME() >= @StopStartingAt AND @ActiveCount > 0
+        BEGIN
+            SELECT TOP (1)
+                @TaskID = SpecialTaskID,
+                @SPID = WorkerSPID,
+                @LoginTime = WorkerLoginTime
+            FROM dbo.MaintenanceSpecialReorganizeQueue
+            WHERE SessionID = @SessionID AND Status = 1
+            ORDER BY StartedAt;
+
+            SELECT @CurrentLoginTime = login_time
+            FROM sys.dm_exec_sessions
+            WHERE session_id = @SPID;
+
+            /* Protect against SPID reuse: only KILL the exact worker session. */
+            IF @SPID IS NOT NULL AND @CurrentLoginTime = @LoginTime
+               AND EXISTS (SELECT 1 FROM sys.dm_exec_requests WHERE session_id = @SPID)
+            BEGIN
+                SET @KillSql = N'KILL ' + CONVERT(NVARCHAR(10), @SPID) + N';';
+                EXEC (@KillSql);
+
+                WHILE EXISTS
+                (
+                    SELECT 1 FROM sys.dm_exec_sessions
+                    WHERE session_id = @SPID AND login_time = @LoginTime
+                )
+                    WAITFOR DELAY '00:00:02';
+            END;
+
+            UPDATE dbo.MaintenanceSpecialReorganizeQueue
+            SET Status = 4,
+                CompletedAt = SYSDATETIME(),
+                ActualDurationSeconds =
+                    CASE WHEN StartedAt IS NULL THEN NULL
+                         ELSE DATEDIFF(SECOND, StartedAt, SYSDATETIME()) END,
+                SkipReason = N'Операция отменена watchdog по достижении StopStartingAt; результат REORGANIZE считается неопределённым',
+                WorkerSPID = NULL,
+                WorkerLoginTime = NULL
+            WHERE SpecialTaskID = @TaskID AND Status = 1;
+
+            UPDATE dbo.MaintenanceSpecialReorganizeQueue
+            SET Status = 4,
+                CompletedAt = SYSDATETIME(),
+                SkipReason = N'Не запущено: достигнут StopStartingAt'
+            WHERE SessionID = @SessionID AND Status = 0;
+
+            BREAK;
+        END;
+
+        WAITFOR DELAY '00:00:02';
+    END;
+END;
+GO
+
+PRINT N'Special REORGANIZE worker and watchdog procedures created.';
+GO
