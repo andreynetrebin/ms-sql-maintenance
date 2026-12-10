@@ -1,0 +1,132 @@
+# Stage 2 V2.1 — task-level parallelism
+
+V2.1 is additive. It keeps the V2 queue tables and the existing V2 procedures intact, and introduces separate worker/recovery procedures so the new scheduler can be tested without replacing the installed V2 worker.
+
+## What changes
+
+- A worker claims one MaintenanceTableTaskQueue row, not an entire table.
+- Different tables can be processed concurrently as before.
+- Within one table, REBUILD tasks are serialized.
+- REORGANIZE tasks start only after all REBUILD tasks for that table are terminal and are serialized with each other.
+- UPDATE_STATS tasks start only after all REBUILD and REORGANIZE tasks for that table are terminal.
+- With global trace flag 7471 enabled, independent UPDATE_STATS tasks on the same table can run concurrently.
+- Without global trace flag 7471, V2.1 automatically serializes UPDATE_STATS tasks within each table. Different tables can still run concurrently.
+- Global MaxParallelDopBudget, MaxConcurrentRebuild, WorkersCount, and StopStartingAt are enforced.
+- The V2.1 execution remains open until both the standard task queue and the special REORGANIZE queue have no queued/running tasks; the standard workers perform final execution closure.
+- A successful REBUILD skips its corresponding index-statistics task.
+- A grouped column-statistics task is identified only by TaskType='UPDATE_STATS' and StatsID, IndexID, StatsName all being NULL. It executes UPDATE STATISTICS ... WITH FULLSCAN, COLUMNS, MAXDOP = N.
+- A malformed individual statistics task is rejected with a specific error instead of being mistaken for a grouped column-statistics task.
+
+## SQL Server 2014 prerequisite: trace flag 7471
+
+SQL Server 2014 requires global trace flag 7471 to run multiple UPDATE STATISTICS operations concurrently for different statistics on the same table. V2.1 detects the flag with DBCC TRACESTATUS (7471, -1).
+
+The flag is global and must not be enabled automatically by the maintenance procedure. It can affect other workloads and Microsoft documents a potential increased deadlock risk when statistics are created and updated concurrently. If the DBA decides to use it, enable it only for the maintenance period, monitor the instance, and turn it off afterward. Prefer a startup parameter only if the flag is intended to remain enabled across restarts.
+
+Check current state:
+
+~~~sql
+DBCC TRACESTATUS (7471, -1) WITH NO_INFOMSGS;
+~~~
+
+Enable globally (only after DBA approval):
+
+~~~sql
+DBCC TRACEON (7471, -1);
+~~~
+
+Disable globally after the maintenance period if it was enabled only for maintenance:
+
+~~~sql
+DBCC TRACEOFF (7471, -1);
+~~~
+
+## Installation order
+
+Run in ForReglament_UT:
+
+1. Stage2V21_TaskParallelism_Index.sql — additive claim index.
+2. Stage2V21_BuildTableQueue.sql — updated table-duration estimate that accounts for task parallelism and the current TF 7471 state.
+3. Stage2V21_MaintenanceWorker.sql — creates dbo.usp_MaintenanceWorkerV21.
+4. Stage2V21_RecoverWorker.sql — creates dbo.usp_MaintenanceRecoverWorkerV21.
+
+The existing dbo.usp_MaintenanceWorkerV2, dbo.usp_MaintenanceRecoverWorkerV2, and special REORGANIZE procedures are not replaced.
+
+## Running a fresh test
+
+Do not reuse a SessionID that already has MaintenanceExecution or queue rows. Run Stage 1 again to create a fresh session, then build the V2.1 queues with the updated Stage2V21_BuildTableQueue.sql.
+
+Run each worker in a separate SSMS/DBeaver connection:
+
+~~~sql
+EXEC dbo.usp_MaintenanceWorkerV21
+    @SessionID = 'PUT-FRESH-STAGE1-SESSION-ID-HERE',
+    @WorkerNo = 1;
+~~~
+
+Repeat with WorkerNo = 2 through 8, subject to WorkersCount.
+
+Do not run the old usp_MaintenanceWorkerV2 against a V2.1 test execution. Do not start the special REORGANIZE worker unless the special queue has been prepared and contains eligible work. When that queue contains work, start the special worker/watchdog alongside the V2.1 standard workers; V2.1 workers remain alive until the special queue drains.
+
+## Monitoring
+
+Task distribution and status:
+
+~~~sql
+SELECT
+    TableName, TaskType, Status, WorkerID, WorkerSPID, MaxDOP,
+    StartedAt, CompletedAt, ErrorNumber, ErrorMessage
+FROM dbo.MaintenanceTableTaskQueue
+WHERE SessionID = 'PUT-SESSION-ID-HERE'
+ORDER BY TableName, TaskOrder, TableTaskID;
+~~~
+
+Current global MAXDOP consumption:
+
+~~~sql
+SELECT
+    SUM(CONVERT(INT, MaxDOP)) AS RunningDop,
+    SUM(CASE WHEN TaskType = 'REBUILD' THEN 1 ELSE 0 END) AS RunningRebuilds,
+    COUNT(*) AS RunningTasks
+FROM dbo.MaintenanceTableTaskQueue
+WHERE SessionID = 'PUT-SESSION-ID-HERE'
+  AND Status = 1;
+~~~
+
+Worker SPIDs and active SQL requests:
+
+~~~sql
+SELECT
+    t.WorkerID, t.WorkerSPID, t.TableName, t.TaskType, t.StatsName,
+    r.status AS RequestStatus, r.command, r.cpu_time,
+    r.total_elapsed_time / 1000.0 AS ElapsedSeconds,
+    r.wait_type, r.blocking_session_id
+FROM dbo.MaintenanceTableTaskQueue AS t
+LEFT JOIN sys.dm_exec_requests AS r
+    ON r.session_id = t.WorkerSPID
+WHERE t.SessionID = 'PUT-SESSION-ID-HERE'
+  AND t.Status = 1;
+~~~
+
+## Recovery
+
+Only after confirming that the worker's SQL session is gone, run:
+
+~~~sql
+EXEC dbo.usp_MaintenanceRecoverWorkerV21
+    @SessionID = 'PUT-SESSION-ID-HERE',
+    @WorkerNo = 1;
+~~~
+
+An in-flight operation with unknown outcome is marked failed and is never automatically retried. Other queued tasks remain available to the remaining workers if the window is still open.
+
+## Important test boundaries
+
+- First validate on UT-PreProd, not PROD.
+- Use a fresh Stage 1 session and a fresh V2 execution.
+- Confirm DBCC TRACESTATUS before interpreting same-table concurrency.
+- Confirm that different UPDATE_STATS rows on the same table have different WorkerID/SPID values when TF 7471 is enabled.
+- Confirm the sum of active task MaxDOP values never exceeds MaxParallelDopBudget.
+- Confirm no two REBUILD/REORGANIZE tasks for the same table overlap.
+- Confirm the task order phases and successful REBUILD skip behavior.
+- Do not consider the implementation production-ready until these tests pass on the target SQL Server build.
