@@ -59,7 +59,6 @@ BEGIN
         @RunningTasks INT,
         @Sql NVARCHAR(MAX),
         @TaskStartedAt DATETIME2(0),
-        @WorkerLoginTime DATETIME,
         @TaskCompletedAt DATETIME2(0),
         @ActualDurationSeconds INT,
         @ErrorNumber INT,
