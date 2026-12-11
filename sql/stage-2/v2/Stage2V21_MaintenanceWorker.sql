@@ -457,6 +457,45 @@ BEGIN
                 CONTINUE;
             END;
 
+            /*
+               The task may have been claimed just before the cutoff. Recheck
+               admission immediately before issuing the maintenance command.
+               If the watchdog already changed the task to Status=4, or the
+               execution is admission-closed, never start the SQL operation.
+            */
+            IF NOT EXISTS
+            (
+                SELECT 1
+                FROM dbo.MaintenanceTableTaskQueue
+                WHERE TableTaskID = @TaskID
+                  AND Status = 1
+                  AND WorkerID = @WorkerID
+                  AND WorkerSPID = @@SPID
+            )
+                CONTINUE;
+
+            IF SYSDATETIME() >= @StopStartingAt
+               OR EXISTS
+               (
+                   SELECT 1
+                   FROM dbo.MaintenanceExecution
+                   WHERE SessionID = @SessionID AND Status = 4
+               )
+            BEGIN
+                UPDATE dbo.MaintenanceTableTaskQueue
+                SET Status = 4,
+                    CompletedAt = SYSDATETIME(),
+                    SkipReason = N'Не запущено: допуск закрыт до начала SQL-команды',
+                    WorkerSPID = NULL,
+                    WorkerLoginTime = NULL
+                WHERE TableTaskID = @TaskID
+                  AND Status = 1
+                  AND WorkerID = @WorkerID
+                  AND WorkerSPID = @@SPID;
+
+                CONTINUE;
+            END;
+
             SET @TaskStartedAt = SYSDATETIME();
             SET @ErrorNumber = NULL;
             SET @ErrorMessage = NULL;
