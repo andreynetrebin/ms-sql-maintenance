@@ -167,7 +167,7 @@ EXEC dbo.usp_MaintenanceWatchdogV21
     @SessionID = 'PUT-FRESH-SESSION-ID-HERE';
 ~~~
 
-Special worker and special watchdog job steps must also use the explicit fresh SessionID:
+Special worker job step must use the explicit fresh SessionID:
 
 ~~~sql
 USE ForReglament_UT;
@@ -175,14 +175,10 @@ EXEC dbo.usp_MaintenanceSpecialReorganize_Worker
     @SessionID = 'PUT-FRESH-SESSION-ID-HERE';
 ~~~
 
-~~~sql
-USE ForReglament_UT;
-EXEC dbo.usp_MaintenanceSpecialReorganize_Watchdog
-    @SessionID = 'PUT-FRESH-SESSION-ID-HERE';
-~~~
+The old `dbo.usp_MaintenanceSpecialReorganize_Watchdog` procedure remains for compatibility with the earlier extension, but do not schedule or start it in V2.1. The unified `dbo.usp_MaintenanceWatchdogV21` now handles special cancellation too.
 
 Do not rely on automatic TargetDatabaseFilter resolution for a test run: historical Status=4 executions are retained and must never be selected accidentally.
 
-Start all eight standard workers, the special worker (when its prepared queue is nonempty), the standard watchdog, and the special watchdog as independent SQL Agent jobs/connections. The standard watchdog waits until StopStartingAt, cancels only active REORGANIZE/UPDATE_STATS tasks using the recorded SPID/login_time pair, and lets active REBUILDs finish. The special watchdog applies the same verified-session cancellation to special REORGANIZE.
+Start all eight standard workers and the special worker (when its prepared queue is nonempty) as independent SQL Agent jobs/connections. Start exactly one watchdog job: `dbo.usp_MaintenanceWatchdogV21`. It manages both the standard and special queues at the cutoff; do not start a second special watchdog job. The unified watchdog waits until StopStartingAt, closes admission in both queues, cancels active standard REORGANIZE/UPDATE_STATS and special REORGANIZE using the recorded SPID/login_time pair, waits for the exact sessions/rollback to finish, and lets active standard REBUILDs finish.
 
 The shared finalizer sets the execution terminal status only after both queues have no Status 0/1 rows. Status 4 on MaintenanceExecution is an admission-closed/draining state; it is not the final result.
