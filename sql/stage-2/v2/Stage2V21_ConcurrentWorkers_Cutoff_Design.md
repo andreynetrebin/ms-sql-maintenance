@@ -16,7 +16,7 @@ or validated on SQL Server 2014.
 - 8 standard `usp_MaintenanceWorkerV21` sessions.
 - Exactly 1 `usp_MaintenanceSpecialReorganize_Worker` session per execution,
   protected by its existing session-owned application lock.
-- 1 watchdog session, independent from all workers.
+- 1 unified watchdog session, independent from all workers; it monitors/cancels both the standard and special queues.
 - Keep `MaxConcurrentRebuild = 3`, the shared
   `MaxParallelDopBudget = 48` test setting, task-level claiming, and the
   existing MAXDOP tiers unchanged.
@@ -95,7 +95,8 @@ cancelled work and are not automatically retried.
 4. `Stage2V21_TryFinalizeExecution.sql` — shared race-safe finalizer.
 5. `Stage2V2_SpecialReorganize_WorkerAndWatchdog.sql` — preserve the
    nonpartitioned-index fix (append PARTITION only for partitioned indexes)
-   and call the shared finalizer after special queue drain.
+   and call the shared finalizer after special queue drain. Its legacy special
+   watchdog procedure is retained for compatibility but is not started in V2.1.
 6. Update `README_V21_TaskParallelism.md` with installation order, launch
    commands, monitoring, cutoff behavior, and test cases.
 
