@@ -158,6 +158,26 @@ BEGIN
         IF @TaskID IS NULL
             BREAK;
 
+        IF EXISTS
+        (
+            SELECT 1
+            FROM dbo.MaintenanceSpecialReorganizeQueue
+            WHERE SpecialTaskID = @TaskID
+              AND WorkerLoginTime IS NULL
+        )
+        BEGIN
+            UPDATE dbo.MaintenanceSpecialReorganizeQueue
+            SET Status = 0,
+                WorkerSPID = NULL,
+                WorkerLoginTime = NULL,
+                StartedAt = NULL
+            WHERE SpecialTaskID = @TaskID
+              AND Status = 1
+              AND WorkerSPID = @@SPID;
+
+            THROW 51426, N'Не удалось записать login_time специального worker; запуск REORGANIZE отменён.', 1;
+        END;
+
         BEGIN TRY
             /* Determine whether this index belongs to a partition scheme.
                Nonpartitioned indexes must not receive a PARTITION clause. */
