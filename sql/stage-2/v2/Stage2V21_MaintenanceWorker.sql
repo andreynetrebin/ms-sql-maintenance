@@ -373,6 +373,16 @@ BEGIN
                         SET @TaskID = NULL;
                     ELSE
                     BEGIN
+                        IF NOT EXISTS
+                        (
+                            SELECT 1
+                            FROM dbo.MaintenanceTableTaskQueue
+                            WHERE TableTaskID = @TaskID
+                              AND WorkerSPID = @@SPID
+                              AND WorkerLoginTime IS NOT NULL
+                        )
+                            THROW 51515, N'Не удалось записать login_time SQL-сессии worker; запуск задачи отменён.', 1;
+
                         UPDATE dbo.MaintenanceTableQueue
                         SET Status = 1,
                             StartedAt = ISNULL(StartedAt, @Now),
