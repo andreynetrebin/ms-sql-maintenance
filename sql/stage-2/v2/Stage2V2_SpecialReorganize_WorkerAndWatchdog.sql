@@ -353,6 +353,13 @@ BEGIN
             WHERE SessionID = @SessionID
               AND Status IN (0, 1);
 
+            UPDATE dbo.MaintenanceSpecialReorganizeQueue
+            SET Status = 4,
+                CompletedAt = SYSDATETIME(),
+                SkipReason = N'Не запущено: достигнут StopStartingAt'
+            WHERE SessionID = @SessionID
+              AND Status = 0;
+
             IF @ActiveCount > 0
             BEGIN
                 SET @TaskID = NULL;
@@ -425,12 +432,6 @@ BEGIN
                     END;
                 END;
             END;
-
-            UPDATE dbo.MaintenanceSpecialReorganizeQueue
-            SET Status = 4,
-                CompletedAt = SYSDATETIME(),
-                SkipReason = N'Не запущено: достигнут StopStartingAt'
-            WHERE SessionID = @SessionID AND Status = 0;
 
             BREAK;
         END;
