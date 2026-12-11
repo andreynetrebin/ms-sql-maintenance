@@ -108,38 +108,49 @@ BEGIN
         SET @CurrentLoginTime = NULL;
 
         /*
-           Recheck the task under an update lock. If the worker completed
-           between cursor-open and fetch, do not kill its now-idle session.
-           Hold the row lock until the worker session is gone and Status=4
-           has been recorded, so completion cannot race the cancellation.
+           Recheck the active row immediately before cancellation. First make
+           the Status=4 transition in autocommit mode: if the worker already
+           completed and changed Status to 2/3, this update affects no row and
+           its now-idle session is not killed. Keep the identity fields until
+           after the exact session has ended.
         */
-        BEGIN TRY
-            BEGIN TRANSACTION;
+        SELECT
+            @SPID = WorkerSPID,
+            @LoginTime = WorkerLoginTime
+        FROM dbo.MaintenanceTableTaskQueue
+        WHERE TableTaskID = @TaskID
+          AND SessionID = @SessionID
+          AND Status = 1
+          AND TaskType IN ('REORGANIZE', 'UPDATE_STATS');
 
-            SELECT
-                @SPID = WorkerSPID,
-                @LoginTime = WorkerLoginTime
-            FROM dbo.MaintenanceTableTaskQueue WITH (UPDLOCK, HOLDLOCK)
+        IF @@ROWCOUNT = 1
+        BEGIN
+            IF @SPID IS NULL OR @LoginTime IS NULL
+            BEGIN
+                CLOSE active_cursor;
+                DEALLOCATE active_cursor;
+                THROW 51822, N'Невозможно безопасно отменить активную задачу: WorkerSPID или WorkerLoginTime не записан.', 1;
+            END;
+
+            UPDATE dbo.MaintenanceTableTaskQueue
+            SET Status = 4,
+                CompletedAt = SYSDATETIME(),
+                ActualDurationSeconds =
+                    CASE WHEN StartedAt IS NULL THEN NULL
+                         ELSE DATEDIFF(SECOND, StartedAt, SYSDATETIME()) END,
+                SkipReason = N'Операция отменена watchdog на StopStartingAt; результат неопределён, автоматический повтор запрещён'
             WHERE TableTaskID = @TaskID
-              AND SessionID = @SessionID
               AND Status = 1
-              AND TaskType IN ('REORGANIZE', 'UPDATE_STATS');
+              AND WorkerSPID = @SPID
+              AND WorkerLoginTime = @LoginTime;
 
-            IF @@ROWCOUNT = 0
+            IF @@ROWCOUNT = 1
             BEGIN
-                COMMIT TRANSACTION;
-            END
-            ELSE
-            BEGIN
-                IF @SPID IS NULL OR @LoginTime IS NULL
-                    THROW 51822, N'Невозможно безопасно отменить активную задачу: WorkerSPID или WorkerLoginTime не записан.', 1;
-
                 SELECT @CurrentLoginTime = login_time
                 FROM sys.dm_exec_sessions
                 WHERE session_id = @SPID;
 
-                /* If login_time differs, the original session is already gone;
-                   never KILL a new session that reused the same SPID. */
+                /* Never KILL a different session that reused this SPID. */
                 IF @CurrentLoginTime = @LoginTime
                 BEGIN
                     SET @KillSql = N'KILL ' + CONVERT(NVARCHAR(10), @SPID) + N';';
@@ -157,28 +168,14 @@ BEGIN
                 END;
 
                 UPDATE dbo.MaintenanceTableTaskQueue
-                SET Status = 4,
-                    CompletedAt = SYSDATETIME(),
-                    ActualDurationSeconds =
-                        CASE WHEN StartedAt IS NULL THEN NULL
-                             ELSE DATEDIFF(SECOND, StartedAt, SYSDATETIME()) END,
-                    SkipReason = N'Операция отменена watchdog на StopStartingAt; результат неопределён, автоматический повтор запрещён',
-                    WorkerSPID = NULL,
+                SET WorkerSPID = NULL,
                     WorkerLoginTime = NULL
                 WHERE TableTaskID = @TaskID
-                  AND Status = 1
+                  AND Status = 4
                   AND WorkerSPID = @SPID
                   AND WorkerLoginTime = @LoginTime;
-
-                COMMIT TRANSACTION;
             END;
-        END TRY
-        BEGIN CATCH
-            IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;
-            CLOSE active_cursor;
-            DEALLOCATE active_cursor;
-            THROW;
-        END CATCH;
+        END;
 
         FETCH NEXT FROM active_cursor INTO @TaskID;
     END;
