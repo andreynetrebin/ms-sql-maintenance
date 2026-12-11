@@ -175,7 +175,7 @@ EXEC dbo.usp_MaintenanceSpecialReorganize_Worker
     @SessionID = 'PUT-FRESH-SESSION-ID-HERE';
 ~~~
 
-The old `dbo.usp_MaintenanceSpecialReorganize_Watchdog` procedure remains for compatibility with the earlier extension, but do not schedule or start it in V2.1. The unified `dbo.usp_MaintenanceWatchdogV21` now handles special cancellation too.
+The old `dbo.usp_MaintenanceSpecialReorganize_Watchdog` procedure is replaced with a fail-fast stub in V2.1. Disable the old special-watchdog SQL Agent job; only `dbo.usp_MaintenanceWatchdogV21` is allowed to run. The unified watchdog handles special cancellation too.
 
 Do not rely on automatic TargetDatabaseFilter resolution for a test run: historical Status=4 executions are retained and must never be selected accidentally.
 
