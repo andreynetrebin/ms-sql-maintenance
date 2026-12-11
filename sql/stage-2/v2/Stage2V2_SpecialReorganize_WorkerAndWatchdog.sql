@@ -340,6 +340,19 @@ BEGIN
 
         IF SYSDATETIME() >= @StopStartingAt
         BEGIN
+            /* The cutoff is global: close standard admission as well. */
+            UPDATE dbo.MaintenanceTableTaskQueue
+            SET Status = 4,
+                CompletedAt = SYSDATETIME(),
+                SkipReason = N'Не запущено: достигнут StopStartingAt'
+            WHERE SessionID = @SessionID
+              AND Status = 0;
+
+            UPDATE dbo.MaintenanceExecution
+            SET Status = 4
+            WHERE SessionID = @SessionID
+              AND Status IN (0, 1);
+
             IF @ActiveCount > 0
             BEGIN
                 SET @TaskID = NULL;
