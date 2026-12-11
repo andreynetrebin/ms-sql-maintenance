@@ -344,19 +344,16 @@ BEGIN
                     IF @SPID IS NULL OR @LoginTime IS NULL
                         THROW 51432, N'Watchdog не может безопасно определить SPID специального worker.', 1;
 
-                    UPDATE dbo.MaintenanceSpecialReorganizeQueue
-                    SET Status = 4,
-                        CompletedAt = SYSDATETIME(),
-                        ActualDurationSeconds =
-                            CASE WHEN StartedAt IS NULL THEN NULL
-                                 ELSE DATEDIFF(SECOND, StartedAt, SYSDATETIME()) END,
-                        SkipReason = N'Операция отменена watchdog по достижении StopStartingAt; результат REORGANIZE считается неопределённым'
-                    WHERE SpecialTaskID = @TaskID
-                      AND Status = 1
-                      AND WorkerSPID = @SPID
-                      AND WorkerLoginTime = @LoginTime;
-
-                    IF @@ROWCOUNT = 1
+                    IF EXISTS
+                    (
+                        SELECT 1
+                        FROM dbo.MaintenanceSpecialReorganizeQueue
+                        WHERE SpecialTaskID = @TaskID
+                          AND SessionID = @SessionID
+                          AND Status = 1
+                          AND WorkerSPID = @SPID
+                          AND WorkerLoginTime = @LoginTime
+                    )
                     BEGIN
                         SELECT @CurrentLoginTime = login_time
                         FROM sys.dm_exec_sessions
@@ -376,11 +373,18 @@ BEGIN
                                 WAITFOR DELAY '00:00:02';
                         END;
 
+                        /* Status=4 is written only after the original session is gone. */
                         UPDATE dbo.MaintenanceSpecialReorganizeQueue
-                        SET WorkerSPID = NULL,
+                        SET Status = 4,
+                            CompletedAt = SYSDATETIME(),
+                            ActualDurationSeconds =
+                                CASE WHEN StartedAt IS NULL THEN NULL
+                                     ELSE DATEDIFF(SECOND, StartedAt, SYSDATETIME()) END,
+                            SkipReason = N'Операция отменена watchdog по достижении StopStartingAt; результат REORGANIZE считается неопределённым',
+                            WorkerSPID = NULL,
                             WorkerLoginTime = NULL
                         WHERE SpecialTaskID = @TaskID
-                          AND Status = 4
+                          AND Status = 1
                           AND WorkerSPID = @SPID
                           AND WorkerLoginTime = @LoginTime;
                     END;
