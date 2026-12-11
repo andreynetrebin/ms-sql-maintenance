@@ -326,28 +326,38 @@ BEGIN
                 SET @CurrentLoginTime = NULL;
 
                 /*
-                   Recheck under an update lock. If the special worker completed
-                   after the watchdog's count, do not kill its idle connection.
-                   Hold the row lock until the exact session has ended and the
-                   interrupted task is recorded as Status=4.
+                   Recheck the task immediately before cancellation. Transition
+                   Status=1 to Status=4 in autocommit mode; if the worker already
+                   completed, no row is changed and its idle session is not killed.
+                   Keep SPID/login_time until the exact session has disappeared.
                 */
-                BEGIN TRY
-                    BEGIN TRANSACTION;
+                SELECT TOP (1)
+                    @TaskID = SpecialTaskID,
+                    @SPID = WorkerSPID,
+                    @LoginTime = WorkerLoginTime
+                FROM dbo.MaintenanceSpecialReorganizeQueue
+                WHERE SessionID = @SessionID AND Status = 1
+                ORDER BY StartedAt;
 
-                    SELECT TOP (1)
-                        @TaskID = SpecialTaskID,
-                        @SPID = WorkerSPID,
-                        @LoginTime = WorkerLoginTime
-                    FROM dbo.MaintenanceSpecialReorganizeQueue WITH (UPDLOCK, HOLDLOCK)
-                    WHERE SessionID = @SessionID AND Status = 1
-                    ORDER BY StartedAt;
+                IF @TaskID IS NOT NULL
+                BEGIN
+                    IF @SPID IS NULL OR @LoginTime IS NULL
+                        THROW 51432, N'Watchdog не может безопасно определить SPID специального worker.', 1;
 
-                    IF @TaskID IS NOT NULL
+                    UPDATE dbo.MaintenanceSpecialReorganizeQueue
+                    SET Status = 4,
+                        CompletedAt = SYSDATETIME(),
+                        ActualDurationSeconds =
+                            CASE WHEN StartedAt IS NULL THEN NULL
+                                 ELSE DATEDIFF(SECOND, StartedAt, SYSDATETIME()) END,
+                        SkipReason = N'Операция отменена watchdog по достижении StopStartingAt; результат REORGANIZE считается неопределённым'
+                    WHERE SpecialTaskID = @TaskID
+                      AND Status = 1
+                      AND WorkerSPID = @SPID
+                      AND WorkerLoginTime = @LoginTime;
+
+                    IF @@ROWCOUNT = 1
                     BEGIN
-                        /* Fail closed if identity is unavailable. */
-                        IF @SPID IS NULL OR @LoginTime IS NULL
-                            THROW 51432, N'Watchdog не может безопасно определить SPID специального worker.', 1;
-
                         SELECT @CurrentLoginTime = login_time
                         FROM sys.dm_exec_sessions
                         WHERE session_id = @SPID;
@@ -367,26 +377,14 @@ BEGIN
                         END;
 
                         UPDATE dbo.MaintenanceSpecialReorganizeQueue
-                        SET Status = 4,
-                            CompletedAt = SYSDATETIME(),
-                            ActualDurationSeconds =
-                                CASE WHEN StartedAt IS NULL THEN NULL
-                                     ELSE DATEDIFF(SECOND, StartedAt, SYSDATETIME()) END,
-                            SkipReason = N'Операция отменена watchdog по достижении StopStartingAt; результат REORGANIZE считается неопределённым',
-                            WorkerSPID = NULL,
+                        SET WorkerSPID = NULL,
                             WorkerLoginTime = NULL
                         WHERE SpecialTaskID = @TaskID
-                          AND Status = 1
+                          AND Status = 4
                           AND WorkerSPID = @SPID
                           AND WorkerLoginTime = @LoginTime;
                     END;
-
-                    COMMIT TRANSACTION;
-                END TRY
-                BEGIN CATCH
-                    IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;
-                    THROW;
-                END CATCH;
+                END;
             END;
 
             UPDATE dbo.MaintenanceSpecialReorganizeQueue
