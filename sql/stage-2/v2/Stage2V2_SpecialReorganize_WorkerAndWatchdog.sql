@@ -320,47 +320,73 @@ BEGIN
         BEGIN
             IF @ActiveCount > 0
             BEGIN
-                SELECT TOP (1)
-                    @TaskID = SpecialTaskID,
-                    @SPID = WorkerSPID,
-                    @LoginTime = WorkerLoginTime
-                FROM dbo.MaintenanceSpecialReorganizeQueue
-                WHERE SessionID = @SessionID AND Status = 1
-                ORDER BY StartedAt;
+                SET @TaskID = NULL;
+                SET @SPID = NULL;
+                SET @LoginTime = NULL;
+                SET @CurrentLoginTime = NULL;
 
-                SELECT @CurrentLoginTime = login_time
-                FROM sys.dm_exec_sessions
-                WHERE session_id = @SPID;
+                /*
+                   Recheck under an update lock. If the special worker completed
+                   after the watchdog's count, do not kill its idle connection.
+                   Hold the row lock until the exact session has ended and the
+                   interrupted task is recorded as Status=4.
+                */
+                BEGIN TRY
+                    BEGIN TRANSACTION;
 
-                /* Fail closed if session identity is unavailable: never pretend
-                   that a running REORGANIZE was cancelled without a verified SPID. */
-                IF @SPID IS NULL OR @LoginTime IS NULL
-                    THROW 51432, N'Watchdog не может безопасно определить SPID специального worker.', 1;
+                    SELECT TOP (1)
+                        @TaskID = SpecialTaskID,
+                        @SPID = WorkerSPID,
+                        @LoginTime = WorkerLoginTime
+                    FROM dbo.MaintenanceSpecialReorganizeQueue WITH (UPDLOCK, HOLDLOCK)
+                    WHERE SessionID = @SessionID AND Status = 1
+                    ORDER BY StartedAt;
 
-                /* Protect against SPID reuse: only KILL the exact worker session. */
-                IF @CurrentLoginTime = @LoginTime
-                BEGIN
-                    SET @KillSql = N'KILL ' + CONVERT(NVARCHAR(10), @SPID) + N';';
-                    EXEC (@KillSql);
+                    IF @TaskID IS NOT NULL
+                    BEGIN
+                        /* Fail closed if identity is unavailable. */
+                        IF @SPID IS NULL OR @LoginTime IS NULL
+                            THROW 51432, N'Watchdog не может безопасно определить SPID специального worker.', 1;
 
-                    WHILE EXISTS
-                    (
-                        SELECT 1 FROM sys.dm_exec_sessions
-                        WHERE session_id = @SPID AND login_time = @LoginTime
-                    )
-                        WAITFOR DELAY '00:00:02';
-                END;
+                        SELECT @CurrentLoginTime = login_time
+                        FROM sys.dm_exec_sessions
+                        WHERE session_id = @SPID;
 
-                UPDATE dbo.MaintenanceSpecialReorganizeQueue
-                SET Status = 4,
-                    CompletedAt = SYSDATETIME(),
-                    ActualDurationSeconds =
-                        CASE WHEN StartedAt IS NULL THEN NULL
-                             ELSE DATEDIFF(SECOND, StartedAt, SYSDATETIME()) END,
-                    SkipReason = N'Операция отменена watchdog по достижении StopStartingAt; результат REORGANIZE считается неопределённым',
-                    WorkerSPID = NULL,
-                    WorkerLoginTime = NULL
-                WHERE SpecialTaskID = @TaskID AND Status = 1;
+                        /* A different login_time means the original session is gone. */
+                        IF @CurrentLoginTime = @LoginTime
+                        BEGIN
+                            SET @KillSql = N'KILL ' + CONVERT(NVARCHAR(10), @SPID) + N';';
+                            EXEC (@KillSql);
+
+                            WHILE EXISTS
+                            (
+                                SELECT 1 FROM sys.dm_exec_sessions
+                                WHERE session_id = @SPID AND login_time = @LoginTime
+                            )
+                                WAITFOR DELAY '00:00:02';
+                        END;
+
+                        UPDATE dbo.MaintenanceSpecialReorganizeQueue
+                        SET Status = 4,
+                            CompletedAt = SYSDATETIME(),
+                            ActualDurationSeconds =
+                                CASE WHEN StartedAt IS NULL THEN NULL
+                                     ELSE DATEDIFF(SECOND, StartedAt, SYSDATETIME()) END,
+                            SkipReason = N'Операция отменена watchdog по достижении StopStartingAt; результат REORGANIZE считается неопределённым',
+                            WorkerSPID = NULL,
+                            WorkerLoginTime = NULL
+                        WHERE SpecialTaskID = @TaskID
+                          AND Status = 1
+                          AND WorkerSPID = @SPID
+                          AND WorkerLoginTime = @LoginTime;
+                    END;
+
+                    COMMIT TRANSACTION;
+                END TRY
+                BEGIN CATCH
+                    IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;
+                    THROW;
+                END CATCH;
             END;
 
             UPDATE dbo.MaintenanceSpecialReorganizeQueue
