@@ -165,29 +165,64 @@ BEGIN
 
                 /* Never KILL a different session that reused this SPID. */
                 IF @CurrentLoginTime = @LoginTime
-                   AND EXISTS
-                   (
-                       SELECT 1
-                       FROM dbo.MaintenanceTableTaskQueue
-                       WHERE TableTaskID = @TaskID
-                         AND SessionID = @SessionID
-                         AND Status = 1
-                         AND WorkerSPID = @SPID
-                         AND WorkerLoginTime = @LoginTime
-                   )
                 BEGIN
-                    SET @KillSql = N'KILL ' + CONVERT(NVARCHAR(10), @SPID) + N';';
-                    EXEC (@KillSql);
-
-                    /* Wait for the exact session to disappear, including rollback. */
+                    /*
+                       If the worker is between claim and command, its own
+                       pre-command cutoff check will terminalize the task.
+                       If the command has completed, the worker will record
+                       Status=2/3. Do not KILL a session with no active request.
+                    */
                     WHILE EXISTS
                     (
                         SELECT 1
-                        FROM sys.dm_exec_sessions
-                        WHERE session_id = @SPID
-                          AND login_time = @LoginTime
+                        FROM dbo.MaintenanceTableTaskQueue
+                        WHERE TableTaskID = @TaskID
+                          AND SessionID = @SessionID
+                          AND Status = 1
+                          AND WorkerSPID = @SPID
+                          AND WorkerLoginTime = @LoginTime
                     )
-                        WAITFOR DELAY '00:00:02';
+                    AND EXISTS
+                    (
+                        SELECT 1 FROM sys.dm_exec_sessions
+                        WHERE session_id = @SPID AND login_time = @LoginTime
+                    )
+                    AND NOT EXISTS
+                    (
+                        SELECT 1 FROM sys.dm_exec_requests
+                        WHERE session_id = @SPID
+                    )
+                        WAITFOR DELAY '00:00:01';
+
+                    IF EXISTS
+                    (
+                        SELECT 1
+                        FROM dbo.MaintenanceTableTaskQueue
+                        WHERE TableTaskID = @TaskID
+                          AND SessionID = @SessionID
+                          AND Status = 1
+                          AND WorkerSPID = @SPID
+                          AND WorkerLoginTime = @LoginTime
+                    )
+                    AND EXISTS
+                    (
+                        SELECT 1 FROM sys.dm_exec_requests
+                        WHERE session_id = @SPID
+                    )
+                    BEGIN
+                        SET @KillSql = N'KILL ' + CONVERT(NVARCHAR(10), @SPID) + N';';
+                        EXEC (@KillSql);
+
+                        /* Wait for the exact session to disappear, including rollback. */
+                        WHILE EXISTS
+                        (
+                            SELECT 1
+                            FROM sys.dm_exec_sessions
+                            WHERE session_id = @SPID
+                              AND login_time = @LoginTime
+                        )
+                            WAITFOR DELAY '00:00:02';
+                    END;
                 END;
 
                 /* Only after the exact session/rollback is gone do we terminalize. */
@@ -250,28 +285,59 @@ BEGIN
         WHERE session_id = @SpecialSPID;
 
         IF @SpecialCurrentLoginTime = @SpecialLoginTime
-           AND EXISTS
-           (
-               SELECT 1
-               FROM dbo.MaintenanceSpecialReorganizeQueue
-               WHERE SpecialTaskID = @SpecialTaskID
-                 AND SessionID = @SessionID
-                 AND Status = 1
-                 AND WorkerSPID = @SpecialSPID
-                 AND WorkerLoginTime = @SpecialLoginTime
-           )
         BEGIN
-            SET @KillSql = N'KILL ' + CONVERT(NVARCHAR(10), @SpecialSPID) + N';';
-            EXEC (@KillSql);
-
+            /* Wait through the worker's pre-command/terminalization gap;
+               KILL only while an actual SQL request is executing. */
             WHILE EXISTS
             (
                 SELECT 1
-                FROM sys.dm_exec_sessions
-                WHERE session_id = @SpecialSPID
-                  AND login_time = @SpecialLoginTime
+                FROM dbo.MaintenanceSpecialReorganizeQueue
+                WHERE SpecialTaskID = @SpecialTaskID
+                  AND SessionID = @SessionID
+                  AND Status = 1
+                  AND WorkerSPID = @SpecialSPID
+                  AND WorkerLoginTime = @SpecialLoginTime
             )
-                WAITFOR DELAY '00:00:02';
+            AND EXISTS
+            (
+                SELECT 1 FROM sys.dm_exec_sessions
+                WHERE session_id = @SpecialSPID AND login_time = @SpecialLoginTime
+            )
+            AND NOT EXISTS
+            (
+                SELECT 1 FROM sys.dm_exec_requests
+                WHERE session_id = @SpecialSPID
+            )
+                WAITFOR DELAY '00:00:01';
+
+            IF EXISTS
+            (
+                SELECT 1
+                FROM dbo.MaintenanceSpecialReorganizeQueue
+                WHERE SpecialTaskID = @SpecialTaskID
+                  AND SessionID = @SessionID
+                  AND Status = 1
+                  AND WorkerSPID = @SpecialSPID
+                  AND WorkerLoginTime = @SpecialLoginTime
+            )
+            AND EXISTS
+            (
+                SELECT 1 FROM sys.dm_exec_requests
+                WHERE session_id = @SpecialSPID
+            )
+            BEGIN
+                SET @KillSql = N'KILL ' + CONVERT(NVARCHAR(10), @SpecialSPID) + N';';
+                EXEC (@KillSql);
+
+                WHILE EXISTS
+                (
+                    SELECT 1
+                    FROM sys.dm_exec_sessions
+                    WHERE session_id = @SpecialSPID
+                      AND login_time = @SpecialLoginTime
+                )
+                    WAITFOR DELAY '00:00:02';
+            END;
         END;
 
         UPDATE dbo.MaintenanceSpecialReorganizeQueue
