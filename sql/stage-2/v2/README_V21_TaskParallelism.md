@@ -12,7 +12,7 @@ V2.1 is additive. It keeps the V2 queue tables and the existing V2 procedures in
 - With global trace flag 7471 enabled, independent UPDATE_STATS tasks on the same table can run concurrently.
 - Without global trace flag 7471, V2.1 automatically serializes UPDATE_STATS tasks within each table. Different tables can still run concurrently.
 - Global MaxParallelDopBudget, MaxConcurrentRebuild, WorkersCount, and StopStartingAt are enforced.
-- The V2.1 execution remains open until both the standard task queue and the special REORGANIZE queue have no queued/running tasks; the standard workers perform final execution closure.
+- One special REORGANIZE worker and eight standard V2.1 workers are intended to run concurrently. Standard workers must not wait for the special queue to drain; either queue's last worker may invoke the shared finalizer after both queues become terminal.
 - A successful REBUILD skips its corresponding index-statistics task.
 - A grouped column-statistics task is identified only by TaskType='UPDATE_STATS' and StatsID, IndexID, StatsName all being NULL. It executes UPDATE STATISTICS ... WITH FULLSCAN, COLUMNS, MAXDOP = N.
 - A malformed individual statistics task is rejected with a specific error instead of being mistaken for a grouped column-statistics task.
@@ -66,7 +66,7 @@ EXEC dbo.usp_MaintenanceWorkerV21
 
 Repeat with WorkerNo = 2 through 8, subject to WorkersCount.
 
-Do not run the old usp_MaintenanceWorkerV2 against a V2.1 test execution. Do not start the special REORGANIZE worker unless the special queue has been prepared and contains eligible work. When that queue contains work, start the special worker/watchdog alongside the V2.1 standard workers; V2.1 workers remain alive until the special queue drains.
+Do not run the old usp_MaintenanceWorkerV2 against a V2.1 test execution. Do not start the special REORGANIZE worker unless the special queue has been prepared and contains eligible work. When that queue contains work, start the special worker/watchdog alongside the eight V2.1 standard workers. Standard workers process unrelated tables independently.
 
 ## Monitoring
 
@@ -130,3 +130,28 @@ An in-flight operation with unknown outcome is marked failed and is never automa
 - Confirm no two REBUILD/REORGANIZE tasks for the same table overlap.
 - Confirm the task order phases and successful REBUILD skip behavior.
 - Do not consider the implementation production-ready until these tests pass on the target SQL Server build.
+
+
+## Concurrent workers and cutoff policy (design contract)
+
+The agreed behavior and acceptance tests are documented in
+[Stage2V21_ConcurrentWorkers_Cutoff_Design.md](Stage2V21_ConcurrentWorkers_Cutoff_Design.md).
+
+The additive worker identity migration is
+[Stage2V21_WorkerLoginTime_Migration.sql](Stage2V21_WorkerLoginTime_Migration.sql).
+It adds `WorkerLoginTime` to the standard task queue so the watchdog can verify
+the exact SQL session before issuing KILL and protect against SPID reuse.
+
+At `StopStartingAt`:
+- queued tasks are not started and are marked Status=4;
+- active standard REORGANIZE and UPDATE_STATS are cancelled after SPID/login_time
+  verification and rollback completion;
+- active special REORGANIZE is cancelled by the watchdog on the same basis;
+- active standard REBUILD is never killed and is allowed to finish;
+- no worker may claim another task after the cutoff.
+
+**Implementation status:** this branch currently records the migration and
+behavioral contract. The worker, watchdog, and shared finalizer SQL changes
+must be implemented and validated on UT-PreProd before this branch is used
+for a maintenance run. Do not execute a new test session using the current
+worker procedures until those implementation files are added.
