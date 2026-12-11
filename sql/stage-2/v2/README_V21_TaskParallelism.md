@@ -41,20 +41,23 @@ Disable globally after the maintenance period if it was enabled only for mainten
 DBCC TRACEOFF (7471, -1);
 ~~~
 
-## Installation order
+## One-time installation order
 
-Run in ForReglament_UT:
+Run deployment scripts in `ForReglament_UT`:
 
-1. Stage2V21_TaskParallelism_Index.sql — additive claim index.
-2. Stage2V21_BuildTableQueue.sql — updated table-duration estimate that accounts for task parallelism and the current TF 7471 state.
-3. Stage2V21_WorkerLoginTime_Migration.sql — adds the nullable worker session login_time identity.
-4. Stage2V21_TryFinalizeExecution.sql — creates the shared race-safe finalizer.
-5. Stage2V21_MaintenanceWorker.sql — creates dbo.usp_MaintenanceWorkerV21.
-6. Stage2V21_ConcurrentWorkers_Watchdog.sql — creates dbo.usp_MaintenanceWatchdogV21.
-7. Stage2V21_RecoverWorker.sql — creates dbo.usp_MaintenanceRecoverWorkerV21.
-8. Reapply Stage2V2_SpecialReorganize_WorkerAndWatchdog.sql — installs the partition-aware special worker and watchdog.
+1. Confirm the base V2 schema is installed (`Stage2V2_TableAffinity_Schema.sql`).
+2. Confirm the special queue/rule schema is installed (`Stage2V2_SpecialReorganize_SchemaAndPrepare.sql`).
+3. `Stage2V21_WorkerLoginTime_Migration.sql` — adds nullable worker session login_time to the standard task queue.
+4. `Stage2V21_TaskParallelism_Index.sql` — additive task-claim index.
+5. `Stage2V21_TryFinalizeExecution.sql` — shared race-safe finalizer.
+6. `Stage2V21_MaintenanceWorker.sql` — creates `dbo.usp_MaintenanceWorkerV21`.
+7. `Stage2V21_ConcurrentWorkers_Watchdog.sql` — creates `dbo.usp_MaintenanceWatchdogV21`.
+8. `Stage2V21_RecoverWorker.sql` — creates `dbo.usp_MaintenanceRecoverWorkerV21`.
+9. Reapply `Stage2V2_SpecialReorganize_WorkerAndWatchdog.sql` — installs the partition-aware special worker/watchdog integrated with the shared finalizer.
 
-The existing dbo.usp_MaintenanceWorkerV2, dbo.usp_MaintenanceRecoverWorkerV2, and special REORGANIZE procedures are not replaced.
+`Stage2V21_BuildTableQueue.sql` is an execution-time script, not a one-time deployment script. Run it for each fresh Stage 1 session after the deployment scripts are installed.
+
+The existing `dbo.usp_MaintenanceWorkerV2` and `dbo.usp_MaintenanceRecoverWorkerV2` remain unchanged. The updated special worker replaces the previous special worker/watchdog definitions.
 
 ## Running a fresh test
 
