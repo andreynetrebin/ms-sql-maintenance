@@ -167,6 +167,22 @@ EXEC dbo.usp_MaintenanceWatchdogV21
     @SessionID = 'PUT-FRESH-SESSION-ID-HERE';
 ~~~
 
+Special worker and special watchdog job steps must also use the explicit fresh SessionID:
+
+~~~sql
+USE ForReglament_UT;
+EXEC dbo.usp_MaintenanceSpecialReorganize_Worker
+    @SessionID = 'PUT-FRESH-SESSION-ID-HERE';
+~~~
+
+~~~sql
+USE ForReglament_UT;
+EXEC dbo.usp_MaintenanceSpecialReorganize_Watchdog
+    @SessionID = 'PUT-FRESH-SESSION-ID-HERE';
+~~~
+
+Do not rely on automatic TargetDatabaseFilter resolution for a test run: historical Status=4 executions are retained and must never be selected accidentally.
+
 Start all eight standard workers, the special worker (when its prepared queue is nonempty), the standard watchdog, and the special watchdog as independent SQL Agent jobs/connections. The standard watchdog waits until StopStartingAt, cancels only active REORGANIZE/UPDATE_STATS tasks using the recorded SPID/login_time pair, and lets active REBUILDs finish. The special watchdog applies the same verified-session cancellation to special REORGANIZE.
 
 The shared finalizer sets the execution terminal status only after both queues have no Status 0/1 rows. Status 4 on MaintenanceExecution is an admission-closed/draining state; it is not the final result.
