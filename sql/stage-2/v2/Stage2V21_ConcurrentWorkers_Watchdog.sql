@@ -132,19 +132,16 @@ BEGIN
                 THROW 51822, N'Невозможно безопасно отменить активную задачу: WorkerSPID или WorkerLoginTime не записан.', 1;
             END;
 
-            UPDATE dbo.MaintenanceTableTaskQueue
-            SET Status = 4,
-                CompletedAt = SYSDATETIME(),
-                ActualDurationSeconds =
-                    CASE WHEN StartedAt IS NULL THEN NULL
-                         ELSE DATEDIFF(SECOND, StartedAt, SYSDATETIME()) END,
-                SkipReason = N'Операция отменена watchdog на StopStartingAt; результат неопределён, автоматический повтор запрещён'
-            WHERE TableTaskID = @TaskID
-              AND Status = 1
-              AND WorkerSPID = @SPID
-              AND WorkerLoginTime = @LoginTime;
-
-            IF @@ROWCOUNT = 1
+            IF EXISTS
+            (
+                SELECT 1
+                FROM dbo.MaintenanceTableTaskQueue
+                WHERE TableTaskID = @TaskID
+                  AND SessionID = @SessionID
+                  AND Status = 1
+                  AND WorkerSPID = @SPID
+                  AND WorkerLoginTime = @LoginTime
+            )
             BEGIN
                 SELECT @CurrentLoginTime = login_time
                 FROM sys.dm_exec_sessions
@@ -167,11 +164,18 @@ BEGIN
                         WAITFOR DELAY '00:00:02';
                 END;
 
+                /* Only after the exact session/rollback is gone do we terminalize. */
                 UPDATE dbo.MaintenanceTableTaskQueue
-                SET WorkerSPID = NULL,
+                SET Status = 4,
+                    CompletedAt = SYSDATETIME(),
+                    ActualDurationSeconds =
+                        CASE WHEN StartedAt IS NULL THEN NULL
+                             ELSE DATEDIFF(SECOND, StartedAt, SYSDATETIME()) END,
+                    SkipReason = N'Операция отменена watchdog на StopStartingAt; результат неопределён, автоматический повтор запрещён',
+                    WorkerSPID = NULL,
                     WorkerLoginTime = NULL
                 WHERE TableTaskID = @TaskID
-                  AND Status = 4
+                  AND Status = 1
                   AND WorkerSPID = @SPID
                   AND WorkerLoginTime = @LoginTime;
             END;
