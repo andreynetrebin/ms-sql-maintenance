@@ -33,6 +33,10 @@ BEGIN
         @ExecutionStatus TINYINT,
         @Now DATETIME2(0),
         @TaskID BIGINT,
+        @SpecialTaskID BIGINT,
+        @SpecialSPID SMALLINT,
+        @SpecialLoginTime DATETIME,
+        @SpecialCurrentLoginTime DATETIME,
         @SPID SMALLINT,
         @LoginTime DATETIME,
         @CurrentLoginTime DATETIME,
@@ -57,6 +61,11 @@ BEGIN
             SELECT 1 FROM dbo.MaintenanceTableTaskQueue
             WHERE SessionID = @SessionID AND Status IN (0, 1)
         )
+        AND NOT EXISTS
+        (
+            SELECT 1 FROM dbo.MaintenanceSpecialReorganizeQueue
+            WHERE SessionID = @SessionID AND Status IN (0, 1)
+        )
         BEGIN
             EXEC dbo.usp_MaintenanceTryFinalizeV21 @SessionID = @SessionID;
             RETURN;
@@ -73,6 +82,13 @@ BEGIN
     BEGIN TRANSACTION;
 
     UPDATE dbo.MaintenanceTableTaskQueue
+    SET Status = 4,
+        CompletedAt = SYSDATETIME(),
+        SkipReason = N'Не запущено: достигнут StopStartingAt'
+    WHERE SessionID = @SessionID
+      AND Status = 0;
+
+    UPDATE dbo.MaintenanceSpecialReorganizeQueue
     SET Status = 4,
         CompletedAt = SYSDATETIME(),
         SkipReason = N'Не запущено: достигнут StopStartingAt'
@@ -188,8 +204,74 @@ BEGIN
     DEALLOCATE active_cursor;
 
     /*
+       Cancel the single special worker, if it still owns an active task.
+       Status=4 is written only after the exact SPID/login_time session and
+       its rollback have disappeared. KILL is intentionally outside a
+       user transaction (SQL Server error 6115 otherwise).
+    */
+    WHILE EXISTS
+    (
+        SELECT 1
+        FROM dbo.MaintenanceSpecialReorganizeQueue
+        WHERE SessionID = @SessionID AND Status = 1
+    )
+    BEGIN
+        SET @SpecialTaskID = NULL;
+        SET @SpecialSPID = NULL;
+        SET @SpecialLoginTime = NULL;
+        SET @SpecialCurrentLoginTime = NULL;
+
+        SELECT TOP (1)
+            @SpecialTaskID = SpecialTaskID,
+            @SpecialSPID = WorkerSPID,
+            @SpecialLoginTime = WorkerLoginTime
+        FROM dbo.MaintenanceSpecialReorganizeQueue
+        WHERE SessionID = @SessionID AND Status = 1
+        ORDER BY StartedAt;
+
+        IF @SpecialTaskID IS NULL
+            BREAK;
+
+        IF @SpecialSPID IS NULL OR @SpecialLoginTime IS NULL
+            THROW 51823, N'Невозможно безопасно отменить special REORGANIZE: WorkerSPID или WorkerLoginTime не записан.', 1;
+
+        SELECT @SpecialCurrentLoginTime = login_time
+        FROM sys.dm_exec_sessions
+        WHERE session_id = @SpecialSPID;
+
+        IF @SpecialCurrentLoginTime = @SpecialLoginTime
+        BEGIN
+            SET @KillSql = N'KILL ' + CONVERT(NVARCHAR(10), @SpecialSPID) + N';';
+            EXEC (@KillSql);
+
+            WHILE EXISTS
+            (
+                SELECT 1
+                FROM sys.dm_exec_sessions
+                WHERE session_id = @SpecialSPID
+                  AND login_time = @SpecialLoginTime
+            )
+                WAITFOR DELAY '00:00:02';
+        END;
+
+        UPDATE dbo.MaintenanceSpecialReorganizeQueue
+        SET Status = 4,
+            CompletedAt = SYSDATETIME(),
+            ActualDurationSeconds =
+                CASE WHEN StartedAt IS NULL THEN NULL
+                     ELSE DATEDIFF(SECOND, StartedAt, SYSDATETIME()) END,
+            SkipReason = N'Операция отменена общим watchdog на StopStartingAt; результат REORGANIZE неопределён, автоматический повтор запрещён',
+            WorkerSPID = NULL,
+            WorkerLoginTime = NULL
+        WHERE SpecialTaskID = @SpecialTaskID
+          AND Status = 1
+          AND WorkerSPID = @SpecialSPID
+          AND WorkerLoginTime = @SpecialLoginTime;
+    END;
+
+    /*
        REBUILD is intentionally not cancelled. Wait for all standard active
-       tasks to finish; non-REBUILD work should already be terminal above.
+       tasks to finish; non-REBUILD and special work should now be terminal.
     */
     WHILE EXISTS
     (
