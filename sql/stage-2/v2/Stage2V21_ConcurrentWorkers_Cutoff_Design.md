@@ -96,7 +96,8 @@ cancelled work and are not automatically retried.
 5. `Stage2V2_SpecialReorganize_WorkerAndWatchdog.sql` — preserve the
    nonpartitioned-index fix (append PARTITION only for partitioned indexes)
    and call the shared finalizer after special queue drain. Its legacy special
-   watchdog procedure is retained for compatibility but is not started in V2.1.
+   watchdog procedure is replaced with a fail-fast stub; the single unified
+   watchdog is the only watchdog process in V2.1.
 6. Update `README_V21_TaskParallelism.md` with installation order, launch
    commands, monitoring, cutoff behavior, and test cases.
 
