@@ -35,6 +35,8 @@ BEGIN
         @TableName SYSNAME,
         @IndexName SYSNAME,
         @PartitionNumber INT,
+        @IsPartitioned BIT,
+        @MetadataSql NVARCHAR(MAX),
         @Sql NVARCHAR(MAX),
         @StartedAt DATETIME2(0),
         @CompletedAt DATETIME2(0),
@@ -78,6 +80,7 @@ BEGIN
     BEGIN
         IF EXISTS (SELECT 1 FROM dbo.MaintenanceSpecialReorganizeQueue WHERE SessionID = @SessionID)
             THROW 51422, N'Для дня старта этого окна специальный REORGANIZE не предусмотрен, но очередь не пуста.', 1;
+        EXEC dbo.usp_MaintenanceTryFinalizeV21 @SessionID = @SessionID;
         RETURN;
     END;
 
@@ -156,11 +159,41 @@ BEGIN
             BREAK;
 
         BEGIN TRY
+            /* Determine whether this index belongs to a partition scheme.
+               Nonpartitioned indexes must not receive a PARTITION clause. */
+            SET @IsPartitioned = NULL;
+            SET @MetadataSql = N'
+                SELECT @pIsPartitioned = CASE WHEN ds.type = ''PS'' THEN 1 ELSE 0 END
+                FROM ' + QUOTENAME(@TargetDatabase) + N'.sys.tables AS t
+                INNER JOIN ' + QUOTENAME(@TargetDatabase) + N'.sys.schemas AS s
+                    ON s.schema_id = t.schema_id
+                INNER JOIN ' + QUOTENAME(@TargetDatabase) + N'.sys.indexes AS i
+                    ON i.object_id = t.object_id
+                INNER JOIN ' + QUOTENAME(@TargetDatabase) + N'.sys.data_spaces AS ds
+                    ON ds.data_space_id = i.data_space_id
+                WHERE s.name = @pSchema
+                  AND t.name = @pTable
+                  AND i.name = @pIndex;';
+
+            EXEC sys.sp_executesql
+                @MetadataSql,
+                N'@pSchema SYSNAME, @pTable SYSNAME, @pIndex SYSNAME, @pIsPartitioned BIT OUTPUT',
+                @pSchema = @SchemaName,
+                @pTable = @TableName,
+                @pIndex = @IndexName,
+                @pIsPartitioned = @IsPartitioned OUTPUT;
+
+            IF @IsPartitioned IS NULL
+                THROW 51425, N'Не удалось определить тип схемы размещения индекса специальной очереди.', 1;
+
             SET @Sql = N'ALTER INDEX ' + QUOTENAME(@IndexName)
                 + N' ON ' + QUOTENAME(@TargetDatabase) + N'.'
                 + QUOTENAME(@SchemaName) + N'.' + QUOTENAME(@TableName)
-                + N' REORGANIZE PARTITION = '
-                + CONVERT(NVARCHAR(12), @PartitionNumber) + N';';
+                + N' REORGANIZE'
+                + CASE WHEN @IsPartitioned = 1
+                       THEN N' PARTITION = ' + CONVERT(NVARCHAR(12), @PartitionNumber)
+                       ELSE N'' END
+                + N';';
 
             EXEC sys.sp_executesql @Sql;
 
@@ -202,6 +235,8 @@ BEGIN
         @Resource = @AppLockResource,
         @LockOwner = 'Session',
         @DbPrincipal = 'public';
+
+    EXEC dbo.usp_MaintenanceTryFinalizeV21 @SessionID = @SessionID;
 END;
 GO
 
