@@ -29,7 +29,6 @@ BEGIN
             @Now DATETIME2(0);
 
     SET @Resource = N'MaintenanceFinalizeV21:' + CONVERT(NVARCHAR(36), @SessionID);
-    SET @Now = SYSDATETIME();
 
     BEGIN TRY
         BEGIN TRANSACTION;
@@ -43,6 +42,8 @@ BEGIN
 
         IF @LockResult < 0
             THROW 51811, N'Не удалось получить блокировку общего финализатора V2.1.', 1;
+
+        SET @Now = SYSDATETIME();
 
         IF NOT EXISTS
         (
