@@ -47,8 +47,12 @@ Run in ForReglament_UT:
 
 1. Stage2V21_TaskParallelism_Index.sql — additive claim index.
 2. Stage2V21_BuildTableQueue.sql — updated table-duration estimate that accounts for task parallelism and the current TF 7471 state.
-3. Stage2V21_MaintenanceWorker.sql — creates dbo.usp_MaintenanceWorkerV21.
-4. Stage2V21_RecoverWorker.sql — creates dbo.usp_MaintenanceRecoverWorkerV21.
+3. Stage2V21_WorkerLoginTime_Migration.sql — adds the nullable worker session login_time identity.
+4. Stage2V21_TryFinalizeExecution.sql — creates the shared race-safe finalizer.
+5. Stage2V21_MaintenanceWorker.sql — creates dbo.usp_MaintenanceWorkerV21.
+6. Stage2V21_ConcurrentWorkers_Watchdog.sql — creates dbo.usp_MaintenanceWatchdogV21.
+7. Stage2V21_RecoverWorker.sql — creates dbo.usp_MaintenanceRecoverWorkerV21.
+8. Reapply Stage2V2_SpecialReorganize_WorkerAndWatchdog.sql — installs the partition-aware special worker and watchdog.
 
 The existing dbo.usp_MaintenanceWorkerV2, dbo.usp_MaintenanceRecoverWorkerV2, and special REORGANIZE procedures are not replaced.
 
@@ -150,8 +154,16 @@ At `StopStartingAt`:
 - active standard REBUILD is never killed and is allowed to finish;
 - no worker may claim another task after the cutoff.
 
-**Implementation status:** this branch currently records the migration and
-behavioral contract. The worker, watchdog, and shared finalizer SQL changes
-must be implemented and validated on UT-PreProd before this branch is used
-for a maintenance run. Do not execute a new test session using the current
-worker procedures until those implementation files are added.
+**Implementation status:** the branch now includes the standard worker changes, standard watchdog, shared finalizer, and partition-aware special worker/watchdog. These changes have not yet been executed against SQL Server 2014. Do not start a new Stage 1 session until the scripts have been deployed and the static review plus deployment checks below are complete.
+
+Standard watchdog job step (run in a separate SQL Agent session):
+
+~~~sql
+USE ForReglament_UT;
+EXEC dbo.usp_MaintenanceWatchdogV21
+    @SessionID = 'PUT-FRESH-SESSION-ID-HERE';
+~~~
+
+Start all eight standard workers, the special worker (when its prepared queue is nonempty), the standard watchdog, and the special watchdog as independent SQL Agent jobs/connections. The standard watchdog waits until StopStartingAt, cancels only active REORGANIZE/UPDATE_STATS tasks using the recorded SPID/login_time pair, and lets active REBUILDs finish. The special watchdog applies the same verified-session cancellation to special REORGANIZE.
+
+The shared finalizer sets the execution terminal status only after both queues have no Status 0/1 rows. Status 4 on MaintenanceExecution is an admission-closed/draining state; it is not the final result.
