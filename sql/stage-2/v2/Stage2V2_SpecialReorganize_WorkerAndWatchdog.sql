@@ -178,6 +178,28 @@ BEGIN
             THROW 51426, N'Не удалось записать login_time специального worker; запуск REORGANIZE отменён.', 1;
         END;
 
+        /* Final admission check immediately before starting ALTER INDEX. */
+        IF SYSDATETIME() >= @StopStartingAt
+           OR EXISTS
+           (
+               SELECT 1
+               FROM dbo.MaintenanceExecution
+               WHERE SessionID = @SessionID AND Status = 4
+           )
+        BEGIN
+            UPDATE dbo.MaintenanceSpecialReorganizeQueue
+            SET Status = 4,
+                CompletedAt = SYSDATETIME(),
+                SkipReason = N'Не запущено: допуск закрыт до начала ALTER INDEX',
+                WorkerSPID = NULL,
+                WorkerLoginTime = NULL
+            WHERE SpecialTaskID = @TaskID
+              AND Status = 1
+              AND WorkerSPID = @@SPID;
+
+            CONTINUE;
+        END;
+
         BEGIN TRY
             /* Determine whether this index belongs to a partition scheme.
                Nonpartitioned indexes must not receive a PARTITION clause. */
