@@ -279,6 +279,15 @@ BEGIN
                   AND t.Status = 0
                   AND q.Status IN (0, 1)
                   AND q.WorkerID IS NULL
+                  AND (t.TaskType <> 'UPDATE_STATS' OR NOT EXISTS
+                  (
+                      SELECT 1
+                      FROM dbo.MaintenanceSpecialReorganizeQueue AS sq
+                      WHERE sq.SessionID = t.SessionID
+                        AND sq.SchemaName = t.SchemaName
+                        AND sq.TableName = t.TableName
+                        AND sq.Status IN (0, 1)
+                  ))
                   AND @RunningDop + CONVERT(INT, t.MaxDOP) <= @MaxParallelDopBudget
                   AND (t.TaskType <> 'REBUILD' OR @RunningRebuilds < @MaxConcurrentRebuild)
                   AND
@@ -351,6 +360,7 @@ BEGIN
                     SET Status = 1,
                         WorkerID = @WorkerID,
                         WorkerSPID = @@SPID,
+                        WorkerLoginTime = (SELECT login_time FROM sys.dm_exec_sessions WHERE session_id = @@SPID),
                         StartedAt = @Now,
                         CompletedAt = NULL,
                         ActualDurationSeconds = NULL,
@@ -363,6 +373,16 @@ BEGIN
                         SET @TaskID = NULL;
                     ELSE
                     BEGIN
+                        IF NOT EXISTS
+                        (
+                            SELECT 1
+                            FROM dbo.MaintenanceTableTaskQueue
+                            WHERE TableTaskID = @TaskID
+                              AND WorkerSPID = @@SPID
+                              AND WorkerLoginTime IS NOT NULL
+                        )
+                            THROW 51515, N'Не удалось записать login_time SQL-сессии worker; запуск задачи отменён.', 1;
+
                         UPDATE dbo.MaintenanceTableQueue
                         SET Status = 1,
                             StartedAt = ISNULL(StartedAt, @Now),
@@ -422,49 +442,57 @@ BEGIN
             FROM dbo.MaintenanceTableTaskQueue
             WHERE SessionID = @SessionID;
 
-            IF @QueuedTasks = 0
-               AND @RunningTasks = 0
-               AND NOT EXISTS
-               (
-                   SELECT 1
-                   FROM dbo.MaintenanceSpecialReorganizeQueue
-                   WHERE SessionID = @SessionID
-                     AND Status IN (0, 1)
-               )
-            BEGIN
-                UPDATE dbo.MaintenanceExecution
-                SET Status =
-                    CASE WHEN EXISTS
-                    (
-                        SELECT 1 FROM dbo.MaintenanceTableTaskQueue
-                        WHERE SessionID = @SessionID AND Status = 3
-                    )
-                    OR EXISTS
-                    (
-                        SELECT 1 FROM dbo.MaintenanceSpecialReorganizeQueue
-                        WHERE SessionID = @SessionID AND Status = 3
-                    )
-                    THEN 3 ELSE 2 END,
-                    CompletedAt = ISNULL(CompletedAt, @Now)
-                WHERE SessionID = @SessionID
-                  AND Status IN (0, 1, 4);
-            END;
+
 
             COMMIT TRANSACTION;
 
             IF @TaskID IS NULL
             BEGIN
-                IF @QueuedTasks = 0
-                   AND @RunningTasks = 0
-                   AND NOT EXISTS
-                   (
-                       SELECT 1
-                       FROM dbo.MaintenanceSpecialReorganizeQueue
-                       WHERE SessionID = @SessionID
-                         AND Status IN (0, 1)
-                   )
+                IF @QueuedTasks = 0 AND @RunningTasks = 0
+                BEGIN
+                    EXEC dbo.usp_MaintenanceTryFinalizeV21 @SessionID = @SessionID;
                     BREAK;
+                END;
                 WAITFOR DELAY '00:00:02';
+                CONTINUE;
+            END;
+
+            /*
+               The task may have been claimed just before the cutoff. Recheck
+               admission immediately before issuing the maintenance command.
+               If the watchdog already changed the task to Status=4, or the
+               execution is admission-closed, never start the SQL operation.
+            */
+            IF NOT EXISTS
+            (
+                SELECT 1
+                FROM dbo.MaintenanceTableTaskQueue
+                WHERE TableTaskID = @TaskID
+                  AND Status = 1
+                  AND WorkerID = @WorkerID
+                  AND WorkerSPID = @@SPID
+            )
+                CONTINUE;
+
+            IF SYSDATETIME() >= @StopStartingAt
+               OR EXISTS
+               (
+                   SELECT 1
+                   FROM dbo.MaintenanceExecution
+                   WHERE SessionID = @SessionID AND Status = 4
+               )
+            BEGIN
+                UPDATE dbo.MaintenanceTableTaskQueue
+                SET Status = 4,
+                    CompletedAt = SYSDATETIME(),
+                    SkipReason = N'Не запущено: допуск закрыт до начала SQL-команды',
+                    WorkerSPID = NULL,
+                    WorkerLoginTime = NULL
+                WHERE TableTaskID = @TaskID
+                  AND Status = 1
+                  AND WorkerID = @WorkerID
+                  AND WorkerSPID = @@SPID;
+
                 CONTINUE;
             END;
 
@@ -517,7 +545,9 @@ BEGIN
                     CompletedAt = @TaskCompletedAt,
                     ActualDurationSeconds = @ActualDurationSeconds,
                     ErrorNumber = NULL,
-                    ErrorMessage = NULL
+                    ErrorMessage = NULL,
+                    WorkerSPID = NULL,
+                    WorkerLoginTime = NULL
                 WHERE TableTaskID = @TaskID
                   AND Status = 1
                   AND WorkerID = @WorkerID;
@@ -553,7 +583,9 @@ BEGIN
                     CompletedAt = @TaskCompletedAt,
                     ActualDurationSeconds = @ActualDurationSeconds,
                     ErrorNumber = @ErrorNumber,
-                    ErrorMessage = @ErrorMessage
+                    ErrorMessage = @ErrorMessage,
+                    WorkerSPID = NULL,
+                    WorkerLoginTime = NULL
                 WHERE TableTaskID = @TaskID
                   AND Status = 1
                   AND WorkerID = @WorkerID;
