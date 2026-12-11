@@ -165,6 +165,16 @@ BEGIN
 
                 /* Never KILL a different session that reused this SPID. */
                 IF @CurrentLoginTime = @LoginTime
+                   AND EXISTS
+                   (
+                       SELECT 1
+                       FROM dbo.MaintenanceTableTaskQueue
+                       WHERE TableTaskID = @TaskID
+                         AND SessionID = @SessionID
+                         AND Status = 1
+                         AND WorkerSPID = @SPID
+                         AND WorkerLoginTime = @LoginTime
+                   )
                 BEGIN
                     SET @KillSql = N'KILL ' + CONVERT(NVARCHAR(10), @SPID) + N';';
                     EXEC (@KillSql);
@@ -240,6 +250,16 @@ BEGIN
         WHERE session_id = @SpecialSPID;
 
         IF @SpecialCurrentLoginTime = @SpecialLoginTime
+           AND EXISTS
+           (
+               SELECT 1
+               FROM dbo.MaintenanceSpecialReorganizeQueue
+               WHERE SpecialTaskID = @SpecialTaskID
+                 AND SessionID = @SessionID
+                 AND Status = 1
+                 AND WorkerSPID = @SpecialSPID
+                 AND WorkerLoginTime = @SpecialLoginTime
+           )
         BEGIN
             SET @KillSql = N'KILL ' + CONVERT(NVARCHAR(10), @SpecialSPID) + N';';
             EXEC (@KillSql);
