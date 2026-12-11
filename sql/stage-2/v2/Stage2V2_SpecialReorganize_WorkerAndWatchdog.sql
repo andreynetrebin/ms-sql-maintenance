@@ -319,7 +319,6 @@ BEGIN
 
                 /* Protect against SPID reuse: only KILL the exact worker session. */
                 IF @CurrentLoginTime = @LoginTime
-                   AND EXISTS (SELECT 1 FROM sys.dm_exec_requests WHERE session_id = @SPID)
                 BEGIN
                     SET @KillSql = N'KILL ' + CONVERT(NVARCHAR(10), @SPID) + N';';
                     EXEC (@KillSql);
@@ -355,6 +354,8 @@ BEGIN
 
         WAITFOR DELAY '00:00:02';
     END;
+
+    EXEC dbo.usp_MaintenanceTryFinalizeV21 @SessionID = @SessionID;
 END;
 GO
 
