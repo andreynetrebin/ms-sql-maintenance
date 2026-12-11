@@ -91,7 +91,7 @@ BEGIN
        selected. A missing identity is a hard error: do not guess an SPID.
     */
     DECLARE active_cursor CURSOR LOCAL FAST_FORWARD FOR
-        SELECT TableTaskID, WorkerSPID, WorkerLoginTime
+        SELECT TableTaskID
         FROM dbo.MaintenanceTableTaskQueue
         WHERE SessionID = @SessionID
           AND Status = 1
@@ -99,55 +99,88 @@ BEGIN
         ORDER BY TableTaskID;
 
     OPEN active_cursor;
-    FETCH NEXT FROM active_cursor INTO @TaskID, @SPID, @LoginTime;
+    FETCH NEXT FROM active_cursor INTO @TaskID;
 
     WHILE @@FETCH_STATUS = 0
     BEGIN
-        IF @SPID IS NULL OR @LoginTime IS NULL
-        BEGIN
+        SET @SPID = NULL;
+        SET @LoginTime = NULL;
+        SET @CurrentLoginTime = NULL;
+
+        /*
+           Recheck the task under an update lock. If the worker completed
+           between cursor-open and fetch, do not kill its now-idle session.
+           Hold the row lock until the worker session is gone and Status=4
+           has been recorded, so completion cannot race the cancellation.
+        */
+        BEGIN TRY
+            BEGIN TRANSACTION;
+
+            SELECT
+                @SPID = WorkerSPID,
+                @LoginTime = WorkerLoginTime
+            FROM dbo.MaintenanceTableTaskQueue WITH (UPDLOCK, HOLDLOCK)
+            WHERE TableTaskID = @TaskID
+              AND SessionID = @SessionID
+              AND Status = 1
+              AND TaskType IN ('REORGANIZE', 'UPDATE_STATS');
+
+            IF @@ROWCOUNT = 0
+            BEGIN
+                COMMIT TRANSACTION;
+            END
+            ELSE
+            BEGIN
+                IF @SPID IS NULL OR @LoginTime IS NULL
+                    THROW 51822, N'Невозможно безопасно отменить активную задачу: WorkerSPID или WorkerLoginTime не записан.', 1;
+
+                SELECT @CurrentLoginTime = login_time
+                FROM sys.dm_exec_sessions
+                WHERE session_id = @SPID;
+
+                /* If login_time differs, the original session is already gone;
+                   never KILL a new session that reused the same SPID. */
+                IF @CurrentLoginTime = @LoginTime
+                BEGIN
+                    SET @KillSql = N'KILL ' + CONVERT(NVARCHAR(10), @SPID) + N';';
+                    EXEC (@KillSql);
+
+                    /* Wait for the exact session to disappear, including rollback. */
+                    WHILE EXISTS
+                    (
+                        SELECT 1
+                        FROM sys.dm_exec_sessions
+                        WHERE session_id = @SPID
+                          AND login_time = @LoginTime
+                    )
+                        WAITFOR DELAY '00:00:02';
+                END;
+
+                UPDATE dbo.MaintenanceTableTaskQueue
+                SET Status = 4,
+                    CompletedAt = SYSDATETIME(),
+                    ActualDurationSeconds =
+                        CASE WHEN StartedAt IS NULL THEN NULL
+                             ELSE DATEDIFF(SECOND, StartedAt, SYSDATETIME()) END,
+                    SkipReason = N'Операция отменена watchdog на StopStartingAt; результат неопределён, автоматический повтор запрещён',
+                    WorkerSPID = NULL,
+                    WorkerLoginTime = NULL
+                WHERE TableTaskID = @TaskID
+                  AND Status = 1
+                  AND WorkerSPID = @SPID
+                  AND WorkerLoginTime = @LoginTime;
+
+                COMMIT TRANSACTION;
+            END;
+        END TRY
+        BEGIN CATCH
+            IF XACT_STATE() <> 0 ROLLBACK TRANSACTION;
             CLOSE active_cursor;
             DEALLOCATE active_cursor;
-            THROW 51822, N'Невозможно безопасно отменить активную задачу: WorkerSPID или WorkerLoginTime не записан.', 1;
-        END;
+            THROW;
+        END CATCH;
 
-        SET @CurrentLoginTime = NULL;
-        SELECT @CurrentLoginTime = login_time
-        FROM sys.dm_exec_sessions
-        WHERE session_id = @SPID;
-
-        /* If the login_time differs, the original session is already gone;
-           never KILL a new session that reused the same SPID. */
-        IF @CurrentLoginTime = @LoginTime
-        BEGIN
-            SET @KillSql = N'KILL ' + CONVERT(NVARCHAR(10), @SPID) + N';';
-            EXEC (@KillSql);
-
-            /* Wait for the exact session to disappear, including rollback. */
-            WHILE EXISTS
-            (
-                SELECT 1
-                FROM sys.dm_exec_sessions
-                WHERE session_id = @SPID
-                  AND login_time = @LoginTime
-            )
-                WAITFOR DELAY '00:00:02';
-        END;
-
-        UPDATE dbo.MaintenanceTableTaskQueue
-        SET Status = 4,
-            CompletedAt = SYSDATETIME(),
-            ActualDurationSeconds =
-                CASE WHEN StartedAt IS NULL THEN NULL
-                     ELSE DATEDIFF(SECOND, StartedAt, SYSDATETIME()) END,
-            SkipReason = N'Операция отменена watchdog на StopStartingAt; результат неопределён, автоматический повтор запрещён',
-            WorkerSPID = NULL,
-            WorkerLoginTime = NULL
-        WHERE TableTaskID = @TaskID
-          AND Status = 1
-          AND WorkerSPID = @SPID
-          AND WorkerLoginTime = @LoginTime;
-
-        FETCH NEXT FROM active_cursor INTO @TaskID, @SPID, @LoginTime;
+        FETCH NEXT FROM active_cursor INTO @TaskID;
     END;
 
     CLOSE active_cursor;
