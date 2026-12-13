@@ -16,7 +16,7 @@ BEGIN
         MinPageCount BIGINT NOT NULL
             CONSTRAINT DF_MSRR_MinPageCount DEFAULT (1000),
         MinFragmentationPct DECIMAL(9,4) NOT NULL
-            CONSTRAINT DF_MSRR_MinFrag DEFAULT (15.0),
+            CONSTRAINT DF_MSRR_MinFrag DEFAULT (1.0),
         MaxFragmentationPct DECIMAL(9,4) NOT NULL
             CONSTRAINT DF_MSRR_MaxFrag DEFAULT (30.0),
         IsActive BIT NOT NULL
@@ -43,7 +43,7 @@ INSERT INTO dbo.MaintenanceSpecialReorganizeRule
     IsActive, Description
 )
 SELECT v.SchemaName, v.TableName, v.StartWeekdayOffset,
-       1000, 15.0, 30.0, 1, v.Description
+       1000, 1.0, 30.0, 1, v.Description
 FROM
 (
     VALUES
