@@ -234,9 +234,12 @@ BEGIN
                         AND t.Status = 1
                   );
 
-                UPDATE dbo.MaintenanceExecution
-                SET Status = 4
-                WHERE SessionID = @SessionID AND Status IN (0, 1);
+                /*
+                   The standard worker closes only its own task admission.
+                   The unified watchdog owns the execution-level Status=4
+                   transition and closes both standard and special queues
+                   atomically. Do not set MaintenanceExecution.Status here.
+                */
             END
             ELSE IF @ExecutionStatus IN (2, 3)
             BEGIN
