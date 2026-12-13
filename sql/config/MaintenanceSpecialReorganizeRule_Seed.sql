@@ -1,7 +1,7 @@
 /*
     Configuration for special-table REORGANIZE scheduling.
     SQL Server 2014. Run in ForReglament_UT before Stage 1 and Stage 2 V2.
-    Weekday offset: Monday=0, Tuesday=1, ... Friday=4, Saturday=5.
+    Weekday offset: Monday=0, Tuesday=1, ... Friday=4, Saturday=5, Sunday=6.
 */
 USE [ForReglament_UT];
 GO
@@ -49,8 +49,8 @@ FROM
     VALUES
       (N'dbo', N'_AccumRg44591', CONVERT(TINYINT, 4),
        N'Friday maintenance-window start: special REORGANIZE'),
-      (N'dbo', N'_AccumRgTn44629', CONVERT(TINYINT, 5),
-       N'Saturday maintenance-window start: special REORGANIZE')
+      (N'dbo', N'_AccumRgTn44629', CONVERT(TINYINT, 6),
+       N'Sunday maintenance-window start: special REORGANIZE')
 ) AS v(SchemaName, TableName, StartWeekdayOffset, Description)
 WHERE NOT EXISTS
 (
