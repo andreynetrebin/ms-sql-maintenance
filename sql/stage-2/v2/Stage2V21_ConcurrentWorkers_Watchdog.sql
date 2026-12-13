@@ -71,8 +71,14 @@ BEGIN
             RETURN;
         END;
 
+        /* Refresh execution state: a restarted watchdog must resume cutoff
+           processing immediately when admission was already closed. */
+        SELECT @ExecutionStatus = Status
+        FROM dbo.MaintenanceExecution
+        WHERE SessionID = @SessionID;
+
         SET @Now = SYSDATETIME();
-        IF @Now >= @StopStartingAt
+        IF @Now >= @StopStartingAt OR @ExecutionStatus = 4
             BREAK;
 
         WAITFOR DELAY '00:00:02';
