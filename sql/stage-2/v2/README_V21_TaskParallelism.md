@@ -51,11 +51,11 @@ Run deployment scripts in `ForReglament_UT`:
 3. `Stage2V21_WorkerLoginTime_Migration.sql` — adds nullable worker session login_time to the standard task queue.
 4. `Stage2V21_ForceRunStats_Migration.sql` — adds `IsForced` to the task queue so forced index statistics are retained after REBUILD.
 5. `Stage2V21_TaskParallelism_Index.sql` — additive task-claim index.
-5. `Stage2V21_TryFinalizeExecution.sql` — shared race-safe finalizer.
-6. `Stage2V21_MaintenanceWorker.sql` — creates `dbo.usp_MaintenanceWorkerV21`.
-7. `Stage2V21_ConcurrentWorkers_Watchdog.sql` — creates `dbo.usp_MaintenanceWatchdogV21`.
-8. `Stage2V21_RecoverWorker.sql` — creates `dbo.usp_MaintenanceRecoverWorkerV21`.
-9. Reapply `Stage2V2_SpecialReorganize_WorkerAndWatchdog.sql` — installs the partition-aware special worker/watchdog integrated with the shared finalizer.
+6. `Stage2V21_TryFinalizeExecution.sql` — shared race-safe finalizer.
+7. `Stage2V21_MaintenanceWorker.sql` — creates `dbo.usp_MaintenanceWorkerV21`.
+8. `Stage2V21_ConcurrentWorkers_Watchdog.sql` — creates `dbo.usp_MaintenanceWatchdogV21`.
+9. `Stage2V21_RecoverWorker.sql` — creates `dbo.usp_MaintenanceRecoverWorkerV21`.
+10. Reapply `Stage2V2_SpecialReorganize_WorkerAndWatchdog.sql` — installs the partition-aware special worker/watchdog integrated with the shared finalizer.
 
 `Stage2V21_BuildTableQueue.sql` is an execution-time script, not a one-time deployment script. Run it for each fresh Stage 1 session after the deployment scripts are installed.
 
