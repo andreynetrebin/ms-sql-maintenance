@@ -3,8 +3,9 @@
     SQL Server 2014 / Standard Edition
     Run after Stage2V2_TableAffinity_Schema.sql.
 
-    The two special tables never enter the standard REBUILD/REORGANIZE path.
-    Their UPDATE STATISTICS tasks remain in the regular V2 queue every night.
+    The two special tables are excluded from all standard Stage 2 tasks:
+    REBUILD, REORGANIZE, and UPDATE_STATS. They are maintained only by the
+    dedicated special REORGANIZE schedule.
     Special REORGANIZE candidates are built only for the night selected by
     MaintenanceExecution.WindowStartAt (Friday/Saturday), not current date.
 */
@@ -101,18 +102,18 @@ BEGIN
     )
         THROW 51404, N'Нельзя исключать специальные таблицы после старта стандартных workers.', 1;
 
-    /* Keep UPDATE_STATS, but permanently remove standard REBUILD/REORGANIZE
-       tasks for both special tables from this execution. */
+    /* Permanently exclude every standard Stage 2 task for both special tables:
+       REBUILD, REORGANIZE, and UPDATE_STATS. */
     UPDATE task
     SET Status = 4,
         CompletedAt = SYSDATETIME(),
-        SkipReason = N'Таблица обслуживается специальным расписанием; стандартные REBUILD/REORGANIZE запрещены'
+        SkipReason = N'Таблица обслуживается специальным расписанием; все стандартные задачи Stage 2 запрещены'
     FROM dbo.MaintenanceTableTaskQueue AS task
     INNER JOIN dbo.MaintenanceTableQueue AS tbl
         ON tbl.TableQueueID = task.TableQueueID
     WHERE task.SessionID = @SessionID
       AND task.Status = 0
-      AND task.TaskType IN ('REBUILD', 'REORGANIZE')
+      AND task.TaskType IN ('REBUILD', 'REORGANIZE', 'UPDATE_STATS')
       AND EXISTS
       (
           SELECT 1
@@ -175,7 +176,7 @@ BEGIN
 
     IF @SpecialTable IS NULL
     BEGIN
-        PRINT N'Для дня старта этого окна специальный REORGANIZE не предусмотрен. Стандартные UPDATE STATISTICS остаются в очереди.';
+        PRINT N'Для дня старта этого окна специальный REORGANIZE не предусмотрен. Специальные таблицы исключены из всех стандартных задач Stage 2.';
         RETURN;
     END;
 
