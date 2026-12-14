@@ -252,6 +252,8 @@ SET XACT_ABORT ON;
 
 DECLARE @SessionID UNIQUEIDENTIFIER;
 DECLARE @ExecutionStatus TINYINT;
+DECLARE @WatchdogRunning INT;
+DECLARE @WatchdogStartAt DATETIME2(0) = SYSDATETIME();
 DECLARE @TargetDatabase SYSNAME = N''Happywear_New'';
 
 EXEC dbo.usp_MaintenanceResolveExecutionV21
@@ -295,6 +297,18 @@ BEGIN
 
     IF @ExecutionStatus IN (2, 3)
         BREAK;
+
+    SELECT @WatchdogRunning = COUNT(*)
+    FROM msdb.dbo.sysjobactivity AS a
+    INNER JOIN msdb.dbo.sysjobs AS j ON j.job_id = a.job_id
+    WHERE j.name = N''MS SQL Maintenance V2.1 - Happywear_New - Watchdog''
+      AND a.session_id = (SELECT MAX(session_id) FROM msdb.dbo.syssessions)
+      AND a.start_execution_date IS NOT NULL
+      AND a.stop_execution_date IS NULL;
+
+    IF @WatchdogRunning = 0
+       AND DATEDIFF(SECOND, @WatchdogStartAt, SYSDATETIME()) > 15
+        THROW 51931, N''Unified watchdog завершился до финализации Stage2. Требуется разбор состояния очередей.'', 1;
 
     /* Status=4 is expected while active REBUILD operations drain. */
     WAITFOR DELAY ''00:00:05'';
