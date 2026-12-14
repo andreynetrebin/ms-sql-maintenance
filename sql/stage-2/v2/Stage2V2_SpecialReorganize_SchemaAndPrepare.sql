@@ -3,9 +3,9 @@
     SQL Server 2014 / Standard Edition
     Run after Stage2V2_TableAffinity_Schema.sql.
 
-    The two special tables are excluded from all standard Stage 2 tasks:
-    REBUILD, REORGANIZE, and UPDATE_STATS. They are maintained only by the
-    dedicated special REORGANIZE schedule.
+    The two special tables never enter the standard REBUILD/REORGANIZE path.
+    UPDATE_STATS remains enabled except on the corresponding special
+    REORGANIZE night, when statistics are skipped for that table.
     Special REORGANIZE candidates are built only for the night selected by
     MaintenanceExecution.WindowStartAt (Friday/Saturday), not current date.
 */
@@ -102,18 +102,21 @@ BEGIN
     )
         THROW 51404, N'Нельзя исключать специальные таблицы после старта стандартных workers.', 1;
 
-    /* Permanently exclude every standard Stage 2 task for both special tables:
-       REBUILD, REORGANIZE, and UPDATE_STATS. */
+    /* REBUILD/REORGANIZE are always prohibited for special tables.
+       UPDATE_STATS is skipped only on that table's own REORGANIZE night. */
     UPDATE task
     SET Status = 4,
         CompletedAt = SYSDATETIME(),
-        SkipReason = N'Таблица обслуживается специальным расписанием; все стандартные задачи Stage 2 запрещены'
+        SkipReason = CASE
+            WHEN task.TaskType = 'UPDATE_STATS'
+                THEN N'UPDATE_STATS пропущен: сегодня специальный REORGANIZE этой таблицы'
+            ELSE N'REBUILD/REORGANIZE для специальной таблицы запрещён; обслуживание выполняется отдельным worker'
+        END
     FROM dbo.MaintenanceTableTaskQueue AS task
     INNER JOIN dbo.MaintenanceTableQueue AS tbl
         ON tbl.TableQueueID = task.TableQueueID
     WHERE task.SessionID = @SessionID
       AND task.Status = 0
-      AND task.TaskType IN ('REBUILD', 'REORGANIZE', 'UPDATE_STATS')
       AND EXISTS
       (
           SELECT 1
@@ -121,6 +124,23 @@ BEGIN
           WHERE specialRule.IsActive = 1
             AND specialRule.SchemaName = tbl.SchemaName
             AND specialRule.TableName = tbl.TableName
+      )
+      AND
+      (
+          task.TaskType IN ('REBUILD', 'REORGANIZE')
+          OR
+          (
+              task.TaskType = 'UPDATE_STATS'
+              AND EXISTS
+              (
+                  SELECT 1
+                  FROM dbo.MaintenanceSpecialReorganizeRule AS specialRule
+                  WHERE specialRule.IsActive = 1
+                    AND specialRule.SchemaName = tbl.SchemaName
+                    AND specialRule.TableName = tbl.TableName
+                    AND specialRule.StartWeekdayOffset = @Weekday
+              )
+          )
       );
 
     /* Recalculate table scheduling weights using only still-queued tasks. */
@@ -176,7 +196,7 @@ BEGIN
 
     IF @SpecialTable IS NULL
     BEGIN
-        PRINT N'Для дня старта этого окна специальный REORGANIZE не предусмотрен. Специальные таблицы исключены из всех стандартных задач Stage 2.';
+        PRINT N'Для дня старта этого окна специальный REORGANIZE не предусмотрен. UPDATE_STATS для обеих специальных таблиц остаётся в стандартной очереди.';
         RETURN;
     END;
 
