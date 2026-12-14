@@ -15,8 +15,8 @@ USE [ForReglament_UT];
 GO
 
 DECLARE
-    @SessionID UNIQUEIDENTIFIER = NULL, -- NULL = resolve the only recent eligible Stage 1 session
-    @TargetDatabaseFilter SYSNAME = NULL, -- optionally restrict automatic resolution to one database
+    @SessionID UNIQUEIDENTIFIER = NULL, -- resolved automatically from the latest Stage 1 run
+    @TargetDatabaseFilter SYSNAME = N'Happywear_New', -- production target; no manual SessionID is required
     @WindowStartAt DATETIME2(0) = SYSDATETIME();
 
 DECLARE
@@ -45,11 +45,11 @@ DECLARE
 IF @SessionID IS NULL
 BEGIN
     IF @TargetDatabaseFilter IS NULL
-        THROW 51201, N'Для автоматического выбора SessionID задайте @TargetDatabaseFilter.', 1;
+        THROW 51201, N'Не задана целевая база для автоматического выбора Stage 1 SessionID.', 1;
 
-    /* Select the latest Stage 1 run for the configured database. If that run
-       failed or is still running, fail closed instead of falling back to an
-       older successful session. */
+    /* Select the latest Stage 1 run for the configured production database.
+       If it was annulled, failed, or is still running, fail closed; never
+       fall back to an older successful session. */
     SELECT TOP (1) @SessionID = ms.SessionID
     FROM dbo.MaintenanceSession AS ms
     WHERE ms.TargetDatabase = @TargetDatabaseFilter
