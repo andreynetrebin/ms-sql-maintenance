@@ -31,7 +31,7 @@ IF COL_LENGTH(N'dbo.MaintenanceExecutionConfig', N'MaxDop1MaxMB') IS NULL
         MaxDop8Value TINYINT NOT NULL
             CONSTRAINT DF_MEC_MaxDop8Value DEFAULT (8),
         MaxParallelDopBudget INT NOT NULL
-            CONSTRAINT DF_MEC_MaxParallelDopBudget DEFAULT (8);
+            CONSTRAINT DF_MEC_MaxParallelDopBudget DEFAULT (48);
 GO
 
 IF NOT EXISTS
