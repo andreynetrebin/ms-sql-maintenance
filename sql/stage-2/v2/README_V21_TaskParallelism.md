@@ -13,7 +13,8 @@ V2.1 is additive. It keeps the V2 queue tables and the existing V2 procedures in
 - Without global trace flag 7471, V2.1 automatically serializes UPDATE_STATS tasks within each table. Different tables can still run concurrently.
 - Global MaxParallelDopBudget, MaxConcurrentRebuild, WorkersCount, and StopStartingAt are enforced.
 - One special REORGANIZE worker and eight standard V2.1 workers are intended to run concurrently. Standard workers must not wait for the special queue to drain; either queue's last worker may invoke the shared finalizer after both queues become terminal.
-- A successful REBUILD skips its corresponding index-statistics task.
+- A successful REBUILD skips its corresponding index-statistics task unless that task is marked `IsForced=1` by the Force RUNSTAT table list.
+- Force RUNSTAT tables update every column and index statistic regardless of the normal Stage 1 eligibility predicates; their index-statistics tasks are preserved after successful REBUILD.
 - A grouped column-statistics task is identified only by TaskType='UPDATE_STATS' and StatsID, IndexID, StatsName all being NULL. It executes UPDATE STATISTICS ... WITH FULLSCAN, COLUMNS, MAXDOP = N.
 - A malformed individual statistics task is rejected with a specific error instead of being mistaken for a grouped column-statistics task.
 
@@ -48,7 +49,8 @@ Run deployment scripts in `ForReglament_UT`:
 1. Confirm the base V2 schema is installed (`Stage2V2_TableAffinity_Schema.sql`).
 2. Confirm the special queue/rule schema is installed (`Stage2V2_SpecialReorganize_SchemaAndPrepare.sql`).
 3. `Stage2V21_WorkerLoginTime_Migration.sql` — adds nullable worker session login_time to the standard task queue.
-4. `Stage2V21_TaskParallelism_Index.sql` — additive task-claim index.
+4. `Stage2V21_ForceRunStats_Migration.sql` — adds `IsForced` to the task queue so forced index statistics are retained after REBUILD.
+5. `Stage2V21_TaskParallelism_Index.sql` — additive task-claim index.
 5. `Stage2V21_TryFinalizeExecution.sql` — shared race-safe finalizer.
 6. `Stage2V21_MaintenanceWorker.sql` — creates `dbo.usp_MaintenanceWorkerV21`.
 7. `Stage2V21_ConcurrentWorkers_Watchdog.sql` — creates `dbo.usp_MaintenanceWatchdogV21`.
@@ -73,7 +75,7 @@ EXEC dbo.usp_MaintenanceWorkerV21
 
 Repeat with WorkerNo = 2 through 8, subject to WorkersCount.
 
-Do not run the old usp_MaintenanceWorkerV2 against a V2.1 test execution. Do not start the special REORGANIZE worker unless the special queue has been prepared and contains eligible work. When that queue contains work, start the special worker/watchdog alongside the eight V2.1 standard workers. Standard workers process unrelated tables independently.
+Do not run the old usp_MaintenanceWorkerV2 against a V2.1 test execution. Run the special REORGANIZE preparation and start the special worker on every maintenance execution alongside the eight V2.1 standard workers. The special worker checks the execution's WindowStartAt weekday and exits without work when no configured special table is scheduled. Standard workers process unrelated tables independently.
 
 ## Monitoring
 
@@ -179,6 +181,6 @@ The old `dbo.usp_MaintenanceSpecialReorganize_Watchdog` procedure is replaced wi
 
 Do not rely on automatic TargetDatabaseFilter resolution for a test run: historical Status=4 executions are retained and must never be selected accidentally.
 
-Start all eight standard workers and the special worker (when its prepared queue is nonempty) as independent SQL Agent jobs/connections. Start exactly one watchdog job: `dbo.usp_MaintenanceWatchdogV21`. It manages both the standard and special queues at the cutoff; do not start a second special watchdog job. The unified watchdog waits until StopStartingAt, closes admission in both queues, cancels active standard REORGANIZE/UPDATE_STATS and special REORGANIZE using the recorded SPID/login_time pair, waits for the exact sessions/rollback to finish, and lets active standard REBUILDs finish.
+Start all eight standard workers and the special worker on every execution as independent SQL Agent jobs/connections; the special worker exits when no work is scheduled for that weekday. Start exactly one watchdog job: `dbo.usp_MaintenanceWatchdogV21`. It manages both the standard and special queues at the cutoff; do not start a second special watchdog job. The unified watchdog waits until StopStartingAt, closes admission in both queues, cancels active standard REORGANIZE/UPDATE_STATS and special REORGANIZE using the recorded SPID/login_time pair, waits for the exact sessions/rollback to finish, and lets active standard REBUILDs finish.
 
 The shared finalizer sets the execution terminal status only after both queues have no Status 0/1 rows. Status 4 on MaintenanceExecution is an admission-closed/draining state; it is not the final result.
