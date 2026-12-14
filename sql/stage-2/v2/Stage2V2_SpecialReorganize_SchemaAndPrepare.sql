@@ -102,6 +102,17 @@ BEGIN
     )
         THROW 51404, N'Нельзя исключать специальные таблицы после старта стандартных workers.', 1;
 
+    DECLARE @TargetDatabase SYSNAME, @WindowStartAt DATETIME2(0), @Weekday INT;
+    SELECT
+        @TargetDatabase = TargetDatabase,
+        @WindowStartAt = WindowStartAt
+    FROM dbo.MaintenanceExecution
+    WHERE SessionID = @SessionID;
+
+    /* 1900-01-01 was Monday. Modulo 7: Friday=4, Saturday=5. */
+    SET @Weekday = ((DATEDIFF(DAY, CONVERT(DATE, '19000101', 112),
+                              CONVERT(DATE, @WindowStartAt)) % 7) + 7) % 7;
+
     /* REBUILD/REORGANIZE are always prohibited for special tables.
        UPDATE_STATS is skipped only on that table's own REORGANIZE night. */
     UPDATE task
@@ -164,17 +175,6 @@ BEGIN
             AND specialRule.TableName = tbl.TableName
       )
       AND tbl.Status = 0;
-
-    DECLARE @TargetDatabase SYSNAME, @WindowStartAt DATETIME2(0), @Weekday INT;
-    SELECT
-        @TargetDatabase = TargetDatabase,
-        @WindowStartAt = WindowStartAt
-    FROM dbo.MaintenanceExecution
-    WHERE SessionID = @SessionID;
-
-    /* 1900-01-01 was Monday. Modulo 7: Friday=4, Saturday=5. */
-    SET @Weekday = ((DATEDIFF(DAY, CONVERT(DATE, '19000101', 112),
-                              CONVERT(DATE, @WindowStartAt)) % 7) + 7) % 7;
 
     DECLARE
         @SpecialSchema SYSNAME,
