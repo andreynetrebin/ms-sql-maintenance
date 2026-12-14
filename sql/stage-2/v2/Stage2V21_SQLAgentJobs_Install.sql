@@ -304,6 +304,7 @@ IF @ExecutionStatus = 3
     THROW 51930, N''Stage2 V2.1 завершилась с ошибками. Последующие задачи обслуживания запускать нельзя.'', 1;
 
 PRINT N''Stage2 V2.1 completed successfully.'';
+';
 
 EXEC msdb.dbo.sp_add_jobstep
     @job_name = @OrchestratorJob,
