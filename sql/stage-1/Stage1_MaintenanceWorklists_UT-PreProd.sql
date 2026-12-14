@@ -24,6 +24,45 @@ GO
 USE [ForReglament_UT];
 GO
 
+/* Force RUNSTAT list: all statistics (column and index) are updated every run. */
+IF OBJECT_ID(N'dbo.TableListForForceRunStats', N'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.TableListForForceRunStats
+    (
+        SchemaName SYSNAME NOT NULL,
+        TableName SYSNAME NOT NULL,
+        IsActive BIT NOT NULL
+            CONSTRAINT DF_TableListForForceRunStats_IsActive DEFAULT (1),
+        Description NVARCHAR(500) NULL,
+        CreatedAt DATETIME2(0) NOT NULL
+            CONSTRAINT DF_TableListForForceRunStats_CreatedAt DEFAULT (SYSDATETIME()),
+        CONSTRAINT PK_TableListForForceRunStats
+            PRIMARY KEY CLUSTERED (SchemaName, TableName)
+    );
+END;
+GO
+
+/* Idempotent seed: preserve the active flag and operator metadata of existing rows. */
+INSERT INTO dbo.TableListForForceRunStats
+    (SchemaName, TableName, IsActive, Description)
+SELECT v.SchemaName, v.TableName, 1, v.Description
+FROM
+(
+    VALUES
+      (N'dbo', N'_AccumRg23032', N'Force RUNSTAT: all table statistics'),
+      (N'dbo', N'_Document363', N'Force RUNSTAT: all table statistics'),
+      (N'dbo', N'_Document44776', N'Force RUNSTAT: all table statistics'),
+      (N'dbo', N'_Reference169X1', N'Force RUNSTAT: all table statistics')
+) AS v(SchemaName, TableName, Description)
+WHERE NOT EXISTS
+(
+    SELECT 1
+    FROM dbo.TableListForForceRunStats AS r
+    WHERE r.SchemaName = v.SchemaName
+      AND r.TableName = v.TableName
+);
+GO
+
 IF OBJECT_ID(N'dbo.MaintenanceSession', N'U') IS NULL
 BEGIN
     CREATE TABLE dbo.MaintenanceSession
@@ -111,6 +150,7 @@ BEGIN
         SamplePercent DECIMAL(9,4) NULL,
         PercentRowsModified DECIMAL(19,4) NULL,
         FormulaThreshold FLOAT NULL,
+        IsForced BIT NOT NULL CONSTRAINT DF_StatsWorklist_IsForced DEFAULT (0),
         ProposedAction VARCHAR(20) NOT NULL,
         DecisionReason NVARCHAR(500) NOT NULL,
         CreatedAt DATETIME2(0) NOT NULL
@@ -156,6 +196,9 @@ IF COL_LENGTH(N'dbo.StatsWorklist', N'ScanMode') IS NULL
         CONSTRAINT DF_StatsWorklist_ScanMode_Migration DEFAULT ('FULLSCAN');
 IF COL_LENGTH(N'dbo.StatsWorklist', N'SamplePercentToUse') IS NULL
     ALTER TABLE dbo.StatsWorklist ADD SamplePercentToUse DECIMAL(9,4) NULL;
+IF COL_LENGTH(N'dbo.StatsWorklist', N'IsForced') IS NULL
+    ALTER TABLE dbo.StatsWorklist ADD IsForced BIT NOT NULL
+        CONSTRAINT DF_StatsWorklist_IsForced_Migration DEFAULT (0);
 IF COL_LENGTH(N'dbo.StatsWorklist', N'PercentRowsModified') IS NULL
     ALTER TABLE dbo.StatsWorklist ADD PercentRowsModified DECIMAL(19,4) NULL;
 GO
@@ -396,6 +439,8 @@ BEGIN TRY
             st.name AS StatsName,
             CONVERT(BIT, CASE WHEN ix.index_id IS NOT NULL THEN 1 ELSE 0 END)
                 AS IsIndexStatistics,
+            CONVERT(BIT, CASE WHEN frs.TableName IS NOT NULL THEN 1 ELSE 0 END)
+                AS IsForced,
             st.auto_created,
             st.user_created,
             st.has_filter,
@@ -429,6 +474,10 @@ BEGIN TRY
            AND ix.index_id = st.stats_id
            AND ix.index_id > 0
         LEFT JOIN #ObjectRows AS orows ON orows.object_id = st.object_id
+        LEFT JOIN [ForReglament_UT].dbo.TableListForForceRunStats AS frs
+            ON frs.SchemaName = sc.name
+           AND frs.TableName = tb.name
+           AND frs.IsActive = 1
         OUTER APPLY sys.dm_db_stats_properties(st.object_id, st.stats_id) AS sp
         WHERE tb.name NOT IN (N'_AccumRg22821', N'_InfoRg47009')
     )
@@ -440,7 +489,7 @@ BEGIN TRY
         HasFilter, IsIncremental, NoRecompute,
         TableRows, StatsRows, RowsSampled, ModificationCounter,
         LastUpdated, SamplePercent, PercentRowsModified,
-        FormulaThreshold, ScanMode, SamplePercentToUse,
+        FormulaThreshold, IsForced, ScanMode, SamplePercentToUse,
         ProposedAction, DecisionReason
     )
     SELECT
@@ -450,14 +499,15 @@ BEGIN TRY
         d.has_filter, d.is_incremental, d.no_recompute,
         d.TableRows, d.StatsRows, d.RowsSampled, d.ModificationCounter,
         d.LastUpdated, d.SamplePercent, d.PercentRowsModified,
-        d.FormulaThreshold,
-        CASE WHEN d.TableRows <= 100000 THEN 'FULLSCAN' ELSE 'SAMPLE' END,
+        d.FormulaThreshold, d.IsForced,
+        CASE WHEN d.IsForced = 1 OR d.TableRows <= 100000 THEN 'FULLSCAN' ELSE 'SAMPLE' END,
         CASE
-            WHEN d.TableRows <= 100000 THEN NULL
+            WHEN d.IsForced = 1 OR d.TableRows <= 100000 THEN NULL
             WHEN d.TableRows <= 1000000 THEN 50.0
             ELSE 20.0
         END,
         CASE
+            WHEN d.IsForced = 1 THEN 'UPDATE'
             WHEN d.LastUpdated IS NULL AND d.TableRows <= @SmallTableRows
                 THEN 'SKIP'
             WHEN d.LastUpdated IS NULL AND d.TableRows > @SmallTableRows
@@ -476,6 +526,7 @@ BEGIN TRY
             ELSE 'SKIP'
         END,
         CASE
+            WHEN d.IsForced = 1 THEN N'Force RUNSTAT: обновить все статистики таблицы независимо от критериев отбора'
             WHEN d.LastUpdated IS NULL AND d.TableRows <= @SmallTableRows
                 THEN N'Нет LastUpdated, таблица не более 500 строк: пропуск'
             WHEN d.LastUpdated IS NULL AND d.TableRows > @SmallTableRows

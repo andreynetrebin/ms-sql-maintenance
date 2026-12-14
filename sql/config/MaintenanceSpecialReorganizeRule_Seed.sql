@@ -1,7 +1,7 @@
 /*
     Configuration for special-table REORGANIZE scheduling.
     SQL Server 2014. Run in ForReglament_UT before Stage 1 and Stage 2 V2.
-    Weekday offset: Monday=0, Tuesday=1, ... Friday=4, Saturday=5.
+    Weekday offset: Monday=0, Tuesday=1, ... Friday=4, Saturday=5, Sunday=6.
 */
 USE [ForReglament_UT];
 GO
@@ -16,7 +16,7 @@ BEGIN
         MinPageCount BIGINT NOT NULL
             CONSTRAINT DF_MSRR_MinPageCount DEFAULT (1000),
         MinFragmentationPct DECIMAL(9,4) NOT NULL
-            CONSTRAINT DF_MSRR_MinFrag DEFAULT (15.0),
+            CONSTRAINT DF_MSRR_MinFrag DEFAULT (1.0),
         MaxFragmentationPct DECIMAL(9,4) NOT NULL
             CONSTRAINT DF_MSRR_MaxFrag DEFAULT (30.0),
         IsActive BIT NOT NULL
@@ -35,6 +35,15 @@ BEGIN
 END;
 GO
 
+/* Explicit requested schedule change: move _AccumRgTn44629 from Sunday to Saturday. */
+UPDATE dbo.MaintenanceSpecialReorganizeRule
+SET StartWeekdayOffset = 5,
+    Description = N'Saturday maintenance-window start: special REORGANIZE'
+WHERE SchemaName = N'dbo'
+  AND TableName = N'_AccumRgTn44629'
+  AND StartWeekdayOffset <> 5;
+GO
+
 /* Idempotent seed: do not overwrite operator changes to existing rows. */
 INSERT INTO dbo.MaintenanceSpecialReorganizeRule
 (
@@ -43,7 +52,7 @@ INSERT INTO dbo.MaintenanceSpecialReorganizeRule
     IsActive, Description
 )
 SELECT v.SchemaName, v.TableName, v.StartWeekdayOffset,
-       1000, 15.0, 30.0, 1, v.Description
+       1000, 1.0, 30.0, 1, v.Description
 FROM
 (
     VALUES

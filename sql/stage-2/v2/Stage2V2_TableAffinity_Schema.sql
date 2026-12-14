@@ -130,6 +130,7 @@ BEGIN
         ObjectID INT NOT NULL,
         IndexID INT NULL,
         StatsID INT NULL,
+        IsForced BIT NOT NULL CONSTRAINT DF_MaintenanceTableTaskQueue_IsForced DEFAULT (0),
         SchemaName SYSNAME NOT NULL,
         TableName SYSNAME NOT NULL,
         IndexName SYSNAME NULL,
@@ -191,6 +192,12 @@ BEGIN
            (SessionID, Status, MaxDOP)
         INCLUDE (TaskType, TableQueueID);
 END;
+GO
+
+IF COL_LENGTH(N'dbo.MaintenanceTableTaskQueue', N'IsForced') IS NULL
+    ALTER TABLE dbo.MaintenanceTableTaskQueue
+        ADD IsForced BIT NOT NULL
+            CONSTRAINT DF_MaintenanceTableTaskQueue_IsForced_Migration DEFAULT (0);
 GO
 
 /* Allow one grouped column-statistics task: both StatsID and StatsName are NULL.

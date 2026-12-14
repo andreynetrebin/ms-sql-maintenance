@@ -48,23 +48,23 @@ This procedure:
 - recalculates the queued duration estimate for those two table rows;
 - creates the separate special queue only on the Friday/Saturday scenario.
 
-Then start these two SQL Agent jobs in parallel with the eight ordinary V2 worker jobs:
+For the V2.1 flow, start the special worker on every maintenance execution alongside the eight standard V2.1 workers. The worker checks the weekday derived from `MaintenanceExecution.WindowStartAt`; when no special table is scheduled, it exits without running REORGANIZE. Start exactly one watchdog for the execution: `dbo.usp_MaintenanceWatchdogV21`, which manages both the standard and special queues. Do not start the legacy `dbo.usp_MaintenanceSpecialReorganize_Watchdog` stub as a separate job.
 
-Worker job step:
+Special worker job step:
 ```sql
 USE ForReglament_UT;
 EXEC dbo.usp_MaintenanceSpecialReorganize_Worker
-    @TargetDatabaseFilter = N'UT-PreProd';
+    @SessionID = 'PUT-FRESH-SESSION-ID-HERE';
 ```
 
-Watchdog job step:
+Unified watchdog job step:
 ```sql
 USE ForReglament_UT;
-EXEC dbo.usp_MaintenanceSpecialReorganize_Watchdog
-    @TargetDatabaseFilter = N'UT-PreProd';
+EXEC dbo.usp_MaintenanceWatchdogV21
+    @SessionID = 'PUT-FRESH-SESSION-ID-HERE';
 ```
 
-On other nights both procedures are no-ops because the special queue is empty.
+The special worker is safe to start every run: it only processes a queue prepared for the matching weekday and otherwise exits without work.
 
 ## Time limit and cancellation
 
