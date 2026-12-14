@@ -35,6 +35,15 @@ BEGIN
 END;
 GO
 
+/* Explicit requested schedule change: move _AccumRgTn44629 from Sunday to Saturday. */
+UPDATE dbo.MaintenanceSpecialReorganizeRule
+SET StartWeekdayOffset = 5,
+    Description = N'Saturday maintenance-window start: special REORGANIZE'
+WHERE SchemaName = N'dbo'
+  AND TableName = N'_AccumRgTn44629'
+  AND StartWeekdayOffset <> 5;
+GO
+
 /* Idempotent seed: do not overwrite operator changes to existing rows. */
 INSERT INTO dbo.MaintenanceSpecialReorganizeRule
 (
@@ -49,8 +58,8 @@ FROM
     VALUES
       (N'dbo', N'_AccumRg44591', CONVERT(TINYINT, 4),
        N'Friday maintenance-window start: special REORGANIZE'),
-      (N'dbo', N'_AccumRgTn44629', CONVERT(TINYINT, 6),
-       N'Sunday maintenance-window start: special REORGANIZE')
+      (N'dbo', N'_AccumRgTn44629', CONVERT(TINYINT, 5),
+       N'Saturday maintenance-window start: special REORGANIZE')
 ) AS v(SchemaName, TableName, StartWeekdayOffset, Description)
 WHERE NOT EXISTS
 (
