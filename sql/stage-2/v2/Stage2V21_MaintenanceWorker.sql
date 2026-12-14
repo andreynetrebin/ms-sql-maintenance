@@ -51,7 +51,6 @@ BEGIN
         @StatsID INT,
         @IndexName SYSNAME,
         @StatsName SYSNAME,
-        @IsForced BIT,
         @TaskMaxDOP INT,
         @EstimatedDurationSeconds INT,
         @RunningDop INT,
@@ -274,7 +273,6 @@ BEGIN
                     @StatsID = t.StatsID,
                     @IndexName = t.IndexName,
                     @StatsName = t.StatsName,
-                    @IsForced = t.IsForced,
                     @TaskMaxDOP = t.MaxDOP,
                     @EstimatedDurationSeconds = t.EstimatedDurationSeconds
                 FROM dbo.MaintenanceTableTaskQueue AS t WITH (UPDLOCK, ROWLOCK)
