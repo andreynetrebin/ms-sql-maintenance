@@ -69,6 +69,8 @@ WHERE SessionID = @SessionID;
 
 IF @TargetDatabase IS NULL
     THROW 51202, N'SessionID не найден в dbo.MaintenanceSession.', 1;
+IF COL_LENGTH(N'dbo.MaintenanceTableTaskQueue', N'IsForced') IS NULL
+    THROW 51216, N'Сначала примените Stage2V21_ForceRunStats_Migration.sql.', 1;
 IF @Stage1Status <> 2 OR @Stage1ErrorNumber IS NOT NULL
     THROW 51203, N'Stage 1 должен завершиться успешно.', 1;
 IF DB_ID(@TargetDatabase) IS NULL
@@ -175,6 +177,7 @@ CREATE TABLE #Candidates
     TableName SYSNAME NOT NULL,
     IndexName SYSNAME NULL,
     StatsName SYSNAME NULL,
+    IsForced BIT NOT NULL DEFAULT (0),
     EstimatedWorkMB DECIMAL(19,2) NOT NULL,
     RateMBPerMinute DECIMAL(12,2) NOT NULL
 );
@@ -202,13 +205,13 @@ WHERE SessionID = @SessionID
 INSERT INTO #Candidates
 (
     TaskOrder, TaskType, ObjectID, IndexID, StatsID,
-    SchemaName, TableName, IndexName, StatsName,
+    SchemaName, TableName, IndexName, StatsName, IsForced,
     EstimatedWorkMB, RateMBPerMinute
 )
 SELECT
     3, 'UPDATE_STATS',
     sw.ObjectID, sw.IndexID, sw.StatsID,
-    sw.SchemaName, sw.TableName, iw.IndexName, sw.StatsName,
+    sw.SchemaName, sw.TableName, iw.IndexName, sw.StatsName, sw.IsForced,
     CONVERT(DECIMAL(19,2), ISNULL(iw.SizeMB, ts.TableSizeMB)),
     @StatsFullscanRate
 FROM dbo.StatsWorklist AS sw
@@ -219,7 +222,7 @@ LEFT JOIN dbo.IndexWorklist AS iw
 LEFT JOIN #TableSizes AS ts
     ON ts.ObjectID = sw.ObjectID
 WHERE sw.SessionID = @SessionID
-  AND sw.ProposedAction = 'UPDATE'
+  AND (sw.ProposedAction = 'UPDATE' OR sw.IsForced = 1)
   AND sw.IsIndexStatistics = 1;
 
 /* A single COLUMNS statement updates every column statistic on the table.
@@ -461,14 +464,14 @@ BEGIN TRY
     INSERT INTO dbo.MaintenanceTableTaskQueue
     (
         TableQueueID, SessionID, TaskOrder, TaskType, Status,
-        ObjectID, IndexID, StatsID,
+        ObjectID, IndexID, StatsID, IsForced,
         SchemaName, TableName, IndexName, StatsName,
         EstimatedWorkMB, EstimatedDurationSeconds, MaxDOP, SkipReason
     )
     SELECT
         tq.TableQueueID, @SessionID, c.TaskOrder, c.TaskType,
         CASE WHEN tq.Status = 4 OR c.EstimatedWorkMB <= 0 THEN 4 ELSE 0 END,
-        c.ObjectID, c.IndexID, c.StatsID,
+        c.ObjectID, c.IndexID, c.StatsID, c.IsForced,
         c.SchemaName, c.TableName, c.IndexName, c.StatsName,
         c.EstimatedWorkMB,
         CONVERT(INT,
