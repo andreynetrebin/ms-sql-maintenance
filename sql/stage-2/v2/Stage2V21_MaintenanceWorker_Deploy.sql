@@ -47,6 +47,7 @@ BEGIN
         @StatsID INT,
         @IndexName SYSNAME,
         @StatsName SYSNAME,
+        @IsForced BIT,
         @TaskMaxDOP INT,
         @EstimatedDurationSeconds INT,
         @RunningDop INT,
@@ -269,6 +270,7 @@ BEGIN
                     @StatsID = t.StatsID,
                     @IndexName = t.IndexName,
                     @StatsName = t.StatsName,
+                    @IsForced = t.IsForced,
                     @TaskMaxDOP = t.MaxDOP,
                     @EstimatedDurationSeconds = t.EstimatedDurationSeconds
                 FROM dbo.MaintenanceTableTaskQueue AS t WITH (UPDLOCK, ROWLOCK)
@@ -561,6 +563,7 @@ BEGIN
                       AND ObjectID = @ObjectID
                       AND IndexID = @IndexID
                       AND TaskType = 'UPDATE_STATS'
+                      AND IsForced = 0
                       AND Status = 0;
                 END;
 
