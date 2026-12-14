@@ -331,6 +331,7 @@ PerTableRaw AS
                 WHEN p.TaskType = 'UPDATE_STATS'
                  AND p.IndexID IS NOT NULL
                  AND rb.ObjectID IS NOT NULL
+                 AND p.IsForced = 0
                 THEN 0
                 WHEN p.TaskType <> 'UPDATE_STATS'
                 THEN p.DurationSeconds
@@ -341,7 +342,7 @@ PerTableRaw AS
         (
             CASE
                 WHEN p.TaskType = 'UPDATE_STATS'
-                 AND NOT (p.IndexID IS NOT NULL AND rb.ObjectID IS NOT NULL)
+                 AND (p.IsForced = 1 OR NOT (p.IndexID IS NOT NULL AND rb.ObjectID IS NOT NULL))
                 THEN p.DurationSeconds
                 ELSE 0
             END
@@ -350,7 +351,7 @@ PerTableRaw AS
         (
             CASE
                 WHEN p.TaskType = 'UPDATE_STATS'
-                 AND NOT (p.IndexID IS NOT NULL AND rb.ObjectID IS NOT NULL)
+                 AND (p.IsForced = 1 OR NOT (p.IndexID IS NOT NULL AND rb.ObjectID IS NOT NULL))
                 THEN p.DurationSeconds
                 ELSE 0
             END
