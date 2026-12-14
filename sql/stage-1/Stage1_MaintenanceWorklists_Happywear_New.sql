@@ -43,6 +43,34 @@ BEGIN
 END;
 GO
 
+/* Idempotent seed: production Force REBUILD tables.
+   Existing rows and operator-controlled IsActive values are preserved. */
+INSERT INTO dbo.TableListForForceRebuild
+    (SchemaName, TableName, IsActive, Description)
+SELECT v.SchemaName, v.TableName, 1, v.Description
+FROM
+(
+    VALUES
+      (N'dbo', N'_InfoRg45052', N'РегистрСведений.HW_ПлатноеХранениеТовара'),
+      (N'dbo', N'_InfoRg41838', N'РегистрСведений.HW_СтатусыЗаказовОзонFBO'),
+      (N'dbo', N'_InfoRg44984', N'РегистрСведений.HW_КомментарииНаМП'),
+      (N'dbo', N'_InfoRg45789', N'РегистрСведений.HW_ДанныеЛокализацииПоМП'),
+      (N'dbo', N'_InfoRg46006', N'РегистрСведений.HW_ЦеныМП'),
+      (N'dbo', N'_InfoRg28712', N'РегистрСведений.ЗамерыВремени'),
+      (N'dbo', N'_InfoRg20744', N'РегистрСведений.СуммыДокументовВВалютеРегл'),
+      (N'dbo', N'_InfoRg44735', N'РегистрСведений.HW_ВозвратыТоваровМаркетплейсов'),
+      (N'dbo', N'_InfoRg43868', N'РегистрСведений.HW_ЗаказыWB'),
+      (N'dbo', N'_InfoRg45213', N'РегистрСведений.HW_ДанныеПоставкиМП')
+) AS v(SchemaName, TableName, Description)
+WHERE NOT EXISTS
+(
+    SELECT 1
+    FROM dbo.TableListForForceRebuild AS r
+    WHERE r.SchemaName = v.SchemaName
+      AND r.TableName = v.TableName
+);
+GO
+
 /* Force RUNSTAT list: all statistics (column and index) are updated every run. */
 IF OBJECT_ID(N'dbo.TableListForForceRunStats', N'U') IS NULL
 BEGIN
