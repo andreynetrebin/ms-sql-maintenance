@@ -17,12 +17,15 @@ GO
 DECLARE
     @SessionID UNIQUEIDENTIFIER = NULL, -- resolved automatically from the latest Stage 1 run
     @TargetDatabaseFilter SYSNAME = N'Happywear_New', -- production target; no manual SessionID is required
-    @WindowStartAt DATETIME2(0) = SYSDATETIME();
+    @WindowStartAt DATETIME2(0) = NULL;
 
 DECLARE
     @TargetDatabase SYSNAME,
     @Stage1Status TINYINT,
     @Stage1ErrorNumber INT,
+    @Stage1StartedAt DATETIME2(0),
+    @Stage1WindowStartTime TIME(0),
+    @Stage1WindowEndTime TIME(0),
     @WindowEndAt DATETIME2(0),
     @StopStartingAt DATETIME2(0),
     @Now DATETIME2(0) = SYSDATETIME(),
@@ -63,7 +66,10 @@ END;
 SELECT
     @TargetDatabase = TargetDatabase,
     @Stage1Status = Status,
-    @Stage1ErrorNumber = ErrorNumber
+    @Stage1ErrorNumber = ErrorNumber,
+    @Stage1StartedAt = StartedAt,
+    @Stage1WindowStartTime = WindowStartTime,
+    @Stage1WindowEndTime = WindowEndTime
 FROM dbo.MaintenanceSession
 WHERE SessionID = @SessionID;
 
@@ -72,7 +78,9 @@ IF @TargetDatabase IS NULL
 IF COL_LENGTH(N'dbo.MaintenanceTableTaskQueue', N'IsForced') IS NULL
     THROW 51216, N'Сначала примените Stage2V21_ForceRunStats_Migration.sql.', 1;
 IF @Stage1Status <> 2 OR @Stage1ErrorNumber IS NOT NULL
-    THROW 51203, N'Stage 1 должен завершиться успешно.', 1;
+    THROW 51203, N'Последняя сессия Stage 1 должна завершиться успешно и не быть аннулирована.', 1;
+IF @Stage1StartedAt IS NULL OR @Stage1WindowStartTime IS NULL OR @Stage1WindowEndTime IS NULL
+    THROW 51217, N'В сессии Stage 1 отсутствуют время запуска или границы окна обслуживания.', 1;
 IF DB_ID(@TargetDatabase) IS NULL
     THROW 51204, N'Целевая база данных недоступна.', 1;
 
@@ -140,7 +148,26 @@ IF @RebuildRate IS NULL OR @ReorganizeRate IS NULL
    OR @StatsColumnsFullscanRate <= 0
     THROW 51209, N'Не заданы скорости обслуживания в MaintenanceExecutionConfig.', 1;
 
-SET @WindowEndAt = DATEADD(HOUR, 8, @WindowStartAt);
+/* Use the maintenance window captured by Stage 1, not the later queue-build
+   timestamp. This preserves the exact 21:40 start even when Stage 1 takes time. */
+SET @WindowStartAt = DATEADD
+(
+    SECOND,
+    DATEDIFF(SECOND, CONVERT(TIME(0), '00:00:00'), @Stage1WindowStartTime),
+    CONVERT(DATETIME2(0), CONVERT(DATE, @Stage1StartedAt))
+);
+IF @WindowStartAt > @Stage1StartedAt
+    SET @WindowStartAt = DATEADD(DAY, -1, @WindowStartAt);
+
+SET @WindowEndAt = DATEADD
+(
+    SECOND,
+    DATEDIFF(SECOND, CONVERT(TIME(0), '00:00:00'), @Stage1WindowEndTime),
+    CONVERT(DATETIME2(0), CONVERT(DATE, @WindowStartAt))
+);
+IF @Stage1WindowEndTime <= @Stage1WindowStartTime
+    SET @WindowEndAt = DATEADD(DAY, 1, @WindowEndAt);
+
 SET @StopStartingAt = DATEADD(SECOND, -@ReserveSeconds, @WindowEndAt);
 SET @RemainingSeconds =
     CASE WHEN @Now >= @StopStartingAt THEN 0
